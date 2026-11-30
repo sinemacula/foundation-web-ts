@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.0](https://github.com/sinemacula/foundation-web-ts/compare/v0.5.0...v0.6.0) (2026-11-30)
+
+
+### Features
+
+* **i18n:** apply the time-zone preference to named datetime formats ([#178](https://github.com/sinemacula/foundation-web-ts/issues/178)) ([0646df5](https://github.com/sinemacula/foundation-web-ts/commit/0646df5a2f333ed23805e3bd21a26c2f64280911))
+
+
+### Bug Fixes
+
+* **eslint:** point no-snake-case-keys at guidance consumers can follow ([#179](https://github.com/sinemacula/foundation-web-ts/issues/179)) ([f40355f](https://github.com/sinemacula/foundation-web-ts/commit/f40355ff6653ba5d326c340ee22ef7dd201445a9))
+
 ## [0.5.0](https://github.com/sinemacula/foundation-web-ts/compare/v0.4.0...v0.5.0) (2026-11-28)
 
 
