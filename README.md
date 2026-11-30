@@ -35,7 +35,7 @@ adapters and services below.
 | `src/connectivity/`  | Confirmed browser connectivity: online/offline hints, site reachability probes, paused while the page is hidden       | `ConnectivityMonitor`             | no        |
 | `src/cookies/`       | Whether the browser keeps the cookies the application relies on, checked once per page load                           | `CookieSupport` (no port)         | no        |
 | `src/feature-flags/` | The `useFeatureFlag` composable over the foundation feature-flag provider                                             | `FeatureFlags`                    | runtime   |
-| `src/i18n/`          | Detects and persists the active locale, wires vue-i18n, and syncs the document title                                  | `LocaleSwitcher` (service)        | runtime   |
+| `src/i18n/`          | Detects and persists the active locale and time zone, wires vue-i18n, and syncs the document title                    | `LocaleSwitcher` (service)        | runtime   |
 | `src/module/`        | The feature-module contract and the registry that validates, orders, boots and collects messages from modules         | `ModuleDefinition` (contract)     | type-only |
 | `src/notifications/` | Toast and confirm-dialog services - state and lifecycle only; rendering stays app-side                                | `ToastService` / `ConfirmService` | runtime   |
 | `src/query/`         | List-query, resource and API-query composables over the foundation `ApiQuery` and `ResourceClient`                    | `ResourceClient` (service)        | runtime   |
@@ -137,7 +137,8 @@ large.
 
 `createFoundationWebApp` (`src/app/create-foundation-web-app.ts`) assembles a complete application from the kernel: it
 fetches the runtime environment document, freezes the configuration, installs every service singleton, runs the module
-lifecycle and wires the colour scheme, i18n, routing, observability, chunk recovery, realtime and the release monitors.
+lifecycle and wires the colour scheme, time zone, i18n, routing, observability, chunk recovery, realtime and the release
+monitors.
 The phase order is fixed, so the boot's ordering constraints are structural: notifications and observability before the
 HTTP client, storage before stores, stores before i18n and the router, chunk recovery before the first navigation.
 
@@ -158,6 +159,7 @@ Top-level: `root` (the component mounted by `start()`), `modules` (the explicit 
 | `i18n`          | `sharedLoaders`, `formats`, `localeStorageKey`, `duplicateNamespaceStrategy`, `loadFallbackMessages`, `locales`, `moduleMessages` |
 | `router`        | `preloadInitialRoute` - load the first page's lazy components during the boot                                                     |
 | `colorScheme`   | `defaultPreference` (default `system`), `storageKey` (default `theme`), `themeColors` for `theme-color`                           |
+| `timeZone`      | `storageKey` (default `timeZone`) - the persisted time-zone preference                                                            |
 | `observability` | `reporter` / `analytics` / `logger` adapter factories over the frozen config                                                      |
 | `featureFlags`  | Provider factory; defaults to the static adapter over `featureFlags.flags`                                                        |
 | `realtime`      | Opt-in connection factory; installed into the realtime holder, disconnected on dispose                                            |
@@ -211,6 +213,14 @@ Defaults and behaviours worth knowing:
 - Inline `createColorSchemeBootScript({ storageKey, defaultPreference })` (`./theme/color-scheme-boot`) in the host
   page's `<head>`, with the same values passed to `colorScheme`, so the first paint matches the stored scheme. It
   reads `localStorage`, so a custom `platform.storage` is not visible to it.
+- `services.timeZone` (also `timeZone()`) holds the user's time-zone preference: `system` (the device's zone, re-read
+  when the page regains focus or becomes visible) or an IANA zone. Every named datetime format in `i18n.formats` renders
+  in its resolved zone and re-renders when it changes. A call's own zone, `d(value, { key: 'dateTime', timeZone })`,
+  wins over a zone the format pins, which wins over the user's, so a calendar date pinned to `UTC` or a record shown in
+  its own location's zone keeps it. Only the formats given in `i18n.formats` follow the zone: `d(value)` with no format
+  name and formats a local composer defines keep the browser's, and a format set at runtime can be replaced when the
+  zone changes. A signed-in account's zone taking precedence stays with the application: pass it at the call, as
+  `setPreference` would overwrite the device's choice.
 - A navigation redirected by middleware more than ten times fails with a `RedirectLoopError`
   (`./router/redirect-loop-error`) through the router's error flow instead of looping.
 - The `platform` seams thread to every subsystem and to module hooks (as `ResolvedPlatform`), which is how tests drive
@@ -316,8 +326,8 @@ references to every installed service under `services`, and the started `monitor
 
 `dispose()` idempotently unmounts the root and tears down everything the boot installed, in reverse: the monitors,
 module boot teardowns, realtime disconnect, the page-tracking, global-error-handling, chunk recovery and title-sync
-uninstalls, the router history, store disposals, pending toasts and finally the colour-scheme listener. Every step runs
-even when one throws, and `dispose()` then rethrows the failure. Service holders are left installed;
+uninstalls, the router history, store disposals, pending toasts and finally the time-zone and colour-scheme listeners.
+Every step runs even when one throws, and `dispose()` then rethrows the failure. Service holders are left installed;
 `resetFoundationWebServices()` clears them between tests and before booting a replacement application.
 
 #### Service accessors
@@ -340,6 +350,7 @@ guarantees happens before mount:
 | `logger()`                 | The logger                                                            |
 | `featureFlags()`           | The feature-flag adapter                                              |
 | `colorScheme()`            | The colour-scheme service                                             |
+| `timeZone()`               | The time-zone service                                                 |
 | `localeSwitcher()`         | The locale switcher                                                   |
 | `realtime()`               | The realtime connection (installed only when the application opts in) |
 

@@ -34,6 +34,7 @@ import type {
     ModuleMessageLoader,
 } from '../i18n/application-i18n';
 import { RouteMessages, ownedModuleRoutes, routeOwners } from '../i18n/route-messages';
+import { bindTimeZoneFormats } from '../i18n/time-zone-formats';
 import type { Logger } from '@sinemacula/foundation/logging/logger';
 import type { LocaleMessages, ModuleDefinition, ResolvedPlatform, ScheduleTask } from '../module/module';
 import { collectModuleRoutes, scheduleOnTimers } from '../module/module';
@@ -52,6 +53,7 @@ import type { KeyValueStorage } from '@sinemacula/foundation/storage/key-value-s
 import { MemoryStorage } from '@sinemacula/foundation/storage/memory-storage';
 import type { ColorSchemePreference } from '@sinemacula/foundation/theme/color-scheme';
 import type { ColorSchemeService } from '@sinemacula/foundation/theme/color-scheme-service';
+import type { TimeZoneService } from '@sinemacula/foundation/i18n/time-zone-service';
 import type { UpdateMonitor } from '../updates/update-monitor';
 import { BootFailureReporter, createBootFailureReference } from './boot-failure';
 import { installRealtime, reporting } from './services';
@@ -59,6 +61,7 @@ import { bootFoundationCore } from '@sinemacula/foundation/app/boot-foundation-c
 import type { FoundationConfig } from '@sinemacula/foundation/app/foundation-config';
 import { wireChunkRecovery } from './wire-chunk-recovery';
 import { wireColorScheme } from './wire-color-scheme';
+import { wireTimeZone } from './wire-time-zone';
 import type { WireHttpClientTools } from '@sinemacula/foundation/app/wire-http-client';
 import type { LocaleWiringConfig, StartedLocale } from './wire-locale';
 import { assertSameLocales, startLocale } from './wire-locale';
@@ -81,6 +84,7 @@ const BOOT_PHASES = [
     'module-registry',
     'application',
     'color-scheme',
+    'time-zone',
     'runtime-environment',
     'configuration',
     'storage',
@@ -218,6 +222,14 @@ export interface FoundationWebRouterOptions {
 }
 
 /**
+ * Time-zone options.
+ */
+export interface FoundationWebTimeZoneOptions {
+    /** The storage key the preference persists under. Default 'timeZone'. */
+    readonly storageKey?: string;
+}
+
+/**
  * Colour-scheme options.
  */
 export interface FoundationWebColorSchemeOptions {
@@ -351,6 +363,9 @@ export interface FoundationWebAppOptions<T extends FoundationConfig> {
     /** Colour-scheme options. */
     readonly colorScheme?: FoundationWebColorSchemeOptions;
 
+    /** Time-zone options. */
+    readonly timeZone?: FoundationWebTimeZoneOptions;
+
     /** Observability adapter factories. */
     readonly observability?: FoundationWebObservabilityOptions<T>;
 
@@ -406,6 +421,9 @@ export interface FoundationWebServices<T extends object> {
 
     /** The colour-scheme service. */
     readonly colorScheme: ColorSchemeService;
+
+    /** The time-zone service, whose resolved zone the named datetime formats use. */
+    readonly timeZone: TimeZoneService;
 
     /** Whether the browser keeps cookies, checked once at boot. */
     readonly cookieSupport: CookieSupport;
@@ -487,6 +505,9 @@ interface AppFoundation<T extends FoundationConfig> {
     /** The installed colour-scheme service. */
     readonly colorScheme: ColorSchemeService;
 
+    /** The installed time-zone service. */
+    readonly timeZone: TimeZoneService;
+
     /** Whether the browser keeps cookies, provided to components. */
     readonly cookieSupport: CookieSupport;
 
@@ -553,6 +574,9 @@ interface BootSinks {
     /** Receives colour-scheme errors, held until a reporter is wired. */
     readonly onColorSchemeError: (error: unknown) => void;
 
+    /** Receives time-zone errors, held until a reporter is wired. */
+    readonly onTimeZoneError: (error: unknown) => void;
+
     /** Receives the reporter as soon as the core has wired it. */
     readonly onReporter: (reporter: ErrorReporter) => void;
 
@@ -581,6 +605,7 @@ export async function createFoundationWebApp<T extends FoundationConfig>(
     const teardowns = new TeardownStack();
 
     const colorSchemeErrors = new DeferredErrorSink('color-scheme');
+    const timeZoneErrors = new DeferredErrorSink('time-zone');
     const fallbackErrors = new DeferredErrorSink('i18n-fallback');
     const bootFailures = new BootFailureReporter(options.observability?.reference ?? createBootFailureReference);
     const transportHints = new LateHintSink();
@@ -592,6 +617,7 @@ export async function createFoundationWebApp<T extends FoundationConfig>(
             runtimeUrl,
             {
                 onColorSchemeError: colorSchemeErrors.report,
+                onTimeZoneError: timeZoneErrors.report,
                 onReporter: reporter => {
                     bootFailures.attach(reporter);
                     fallbackErrors.attach(reporter);
@@ -605,6 +631,7 @@ export async function createFoundationWebApp<T extends FoundationConfig>(
         );
 
         colorSchemeErrors.attach(foundation.observability.reporter);
+        timeZoneErrors.attach(foundation.observability.reporter);
 
         const connectivity = startConnectivity(options, platform, runtimeUrl, foundation, teardowns);
 
@@ -717,15 +744,8 @@ async function bootFoundation<T extends FoundationConfig>(
 
     app.use(pinia);
 
-    recordPhase('color-scheme');
-
     const storage = options.platform?.storage ?? resolveBrowserStorage(platform.targetWindow);
-    const colorScheme = resolveColorScheme(storage, platform, options, sinks.onColorSchemeError);
-
-    teardowns.push(() => {
-        colorScheme.dispose();
-    });
-
+    const { colorScheme, timeZone } = startPreferences(options, platform, storage, sinks, teardowns);
     const initialRoute = startInitialRoute(options, registry.modules, teardowns);
     const locale = prepareLocale(
         options,
@@ -736,17 +756,45 @@ async function bootFoundation<T extends FoundationConfig>(
         initialRoute?.owners ?? [],
     );
     const cookieSupport = provideCookieSupport(app, platform.targetWindow);
-    const toastService = options.notifications?.toasts ?? new ToastService();
-    const confirmService = options.notifications?.confirm ?? new ConfirmService();
-
-    teardowns.push(() => {
-        toastService.clear();
+    const { toastService, confirmService } = createNotifications(options, teardowns);
+    const core = await runFoundationCore(options, platform, runtimeUrl, sinks, {
+        registry,
+        pinia,
+        storage,
+        toastService,
+        confirmService,
     });
-    teardowns.push(() => {
-        confirmService.cancelAll();
-    });
 
-    const core = await bootFoundationCore<T>(
+    return {
+        ...core,
+        storage,
+        colorScheme,
+        timeZone,
+        cookieSupport,
+        registry,
+        app,
+        pinia,
+        toastService,
+        confirmService,
+        locale,
+        history: initialRoute?.history ?? null,
+    };
+}
+
+/**
+ * Run the foundation core over the head phases' services, registering the
+ * modules once the core has wired the reporter.
+ */
+function runFoundationCore<T extends FoundationConfig>(
+    options: FoundationWebAppOptions<T>,
+    platform: ResolvedPlatform,
+    runtimeUrl: string,
+    sinks: BootSinks,
+    head: Pick<AppFoundation<T>, 'registry' | 'pinia' | 'storage' | 'toastService' | 'confirmService'>,
+): ReturnType<typeof bootFoundationCore<T>> {
+    const { registry, pinia, storage, toastService, confirmService } = head;
+
+    return bootFoundationCore<T>(
         {
             runtime: { url: runtimeUrl },
             createEnvironment: options.config.createEnvironment,
@@ -769,20 +817,63 @@ async function bootFoundation<T extends FoundationConfig>(
         },
         { fetchFn: platform.fetchFn },
     );
+}
 
-    return {
-        ...core,
+/**
+ * Run the colour-scheme and time-zone phases, starting each preference service
+ * and queueing its disposal.
+ */
+function startPreferences<T extends FoundationConfig>(
+    options: FoundationWebAppOptions<T>,
+    platform: ResolvedPlatform,
+    storage: KeyValueStorage,
+    sinks: BootSinks,
+    teardowns: TeardownStack,
+): Pick<AppFoundation<T>, 'colorScheme' | 'timeZone'> {
+    recordPhase('color-scheme');
+
+    const colorScheme = resolveColorScheme(storage, platform, options, sinks.onColorSchemeError);
+
+    teardowns.push(() => {
+        colorScheme.dispose();
+    });
+
+    recordPhase('time-zone');
+
+    const timeZone = wireTimeZone({
         storage,
-        colorScheme,
-        cookieSupport,
-        registry,
-        app,
-        pinia,
-        toastService,
-        confirmService,
-        locale,
-        history: initialRoute?.history ?? null,
-    };
+        ...(options.timeZone?.storageKey === undefined ? {} : { storageKey: options.timeZone.storageKey }),
+        targetWindow: platform.targetWindow,
+        targetDocument: platform.targetDocument,
+        onError: sinks.onTimeZoneError,
+    });
+
+    teardowns.push(() => {
+        timeZone.dispose();
+    });
+
+    return { colorScheme, timeZone };
+}
+
+/**
+ * Take the application's notification services, or create them, queueing the
+ * pending toasts and dialogs to be cleared on teardown.
+ */
+function createNotifications<T extends FoundationConfig>(
+    options: FoundationWebAppOptions<T>,
+    teardowns: TeardownStack,
+): Pick<AppFoundation<T>, 'toastService' | 'confirmService'> {
+    const toastService = options.notifications?.toasts ?? new ToastService();
+    const confirmService = options.notifications?.confirm ?? new ConfirmService();
+
+    teardowns.push(() => {
+        toastService.clear();
+    });
+    teardowns.push(() => {
+        confirmService.cancelAll();
+    });
+
+    return { toastService, confirmService };
 }
 
 /**
@@ -827,6 +918,11 @@ async function bootModuleLayer<T extends FoundationConfig>(
     recordPhase('locale');
 
     const { i18n, switcher } = await foundation.locale(foundation.settings.locales).wire();
+    const datetimeFormats = options.i18n?.formats?.datetime;
+
+    if (datetimeFormats !== undefined) {
+        teardowns.push(bindTimeZoneFormats(i18n.global, datetimeFormats, foundation.timeZone));
+    }
 
     app.use(i18n);
 
@@ -858,18 +954,7 @@ async function wireAppIntegration<T extends FoundationConfig>(
     recordPhase('chunk-recovery');
 
     // Must precede app.use(router), which starts the first navigation.
-    const chunkRecoveryTeardown = resolveChunkRecovery(
-        router,
-        tabRecoveryStorage(platform.targetWindow),
-        observability.reporter,
-        platform.clock,
-        options.monitors?.chunkRecovery,
-    );
-
-    if (chunkRecoveryTeardown !== null) {
-        teardowns.push(chunkRecoveryTeardown);
-    }
-
+    startChunkRecovery(options, platform, router, observability, teardowns);
     app.use(router);
 
     recordPhase('error-handling');
@@ -907,6 +992,29 @@ async function wireAppIntegration<T extends FoundationConfig>(
     );
 
     return { router, realtime };
+}
+
+/**
+ * Install chunk-load recovery on the router, unless it is disabled.
+ */
+function startChunkRecovery<T extends FoundationConfig>(
+    options: FoundationWebAppOptions<T>,
+    platform: ResolvedPlatform,
+    router: Router,
+    observability: WiredObservability,
+    teardowns: TeardownStack,
+): void {
+    const teardown = resolveChunkRecovery(
+        router,
+        tabRecoveryStorage(platform.targetWindow),
+        observability.reporter,
+        platform.clock,
+        options.monitors?.chunkRecovery,
+    );
+
+    if (teardown !== null) {
+        teardowns.push(teardown);
+    }
 }
 
 /**
@@ -975,8 +1083,17 @@ function buildServices<T extends FoundationConfig>(
     moduleLayer: ModuleLayer,
     integration: AppIntegration,
 ): FoundationWebServices<T> {
-    const { repository, storage, colorScheme, cookieSupport, toastService, confirmService, observability, flags } =
-        foundation;
+    const {
+        repository,
+        storage,
+        colorScheme,
+        timeZone,
+        cookieSupport,
+        toastService,
+        confirmService,
+        observability,
+        flags,
+    } = foundation;
 
     return {
         config: repository,
@@ -990,6 +1107,7 @@ function buildServices<T extends FoundationConfig>(
         featureFlags: flags,
         localeSwitcher: moduleLayer.switcher,
         colorScheme,
+        timeZone,
         cookieSupport,
         realtime: integration.realtime,
     };

@@ -204,7 +204,7 @@
         "@arethetypeswrong/cli": "^0.18.5",
         "@axe-core/playwright": "^4.11.3",
         "@playwright/test": "^1.60.0",
-        "@sinemacula/coding-standards": "^1.31.3",
+        "@sinemacula/coding-standards": "^1.32.0",
         "@size-limit/file": "^14.3.0",
         "@stryker-mutator/core": "^10.1.1",
         "@stryker-mutator/vitest-runner": "^10.1.1",
@@ -236,6 +236,6 @@
         }
     },
     "dependencies": {
-        "@sinemacula/foundation": "^0.3.0"
+        "@sinemacula/foundation": "^0.4.0"
     }
 }
