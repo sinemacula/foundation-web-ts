@@ -8,7 +8,7 @@
 import type { Pinia } from 'pinia';
 import { createPinia, defineStore } from 'pinia';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { defineComponent, h, inject, onMounted, onUnmounted } from 'vue';
+import { defineComponent, h, inject, nextTick, onMounted, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { RouteRecordRaw, RouterHistory } from 'vue-router';
 import { createMemoryHistory, createWebHistory } from 'vue-router';
@@ -60,6 +60,7 @@ import {
     realtime,
     reporting,
     resetFoundationWebServices,
+    timeZone,
     toasts,
 } from './services';
 import { FoundationBootError } from '@sinemacula/foundation/app/foundation-boot-error';
@@ -125,6 +126,7 @@ const BOOT_PHASE_ORDER = [
     'module-registry',
     'application',
     'color-scheme',
+    'time-zone',
     'runtime-environment',
     'configuration',
     'storage',
@@ -471,6 +473,20 @@ const STATIC_LOCALES = {
     enabled: ['en-US', 'fr-FR'],
     supported: { 'en-US': { direction: 'ltr' }, 'fr-FR': { direction: 'ltr' } },
 } as const;
+
+/** Noon UTC on the first of January. */
+const NOON_UTC = new Date(Date.UTC(2026, 0, 1, 12, 0));
+
+/** A time of day in 24-hour clock. */
+const TIME = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const;
+
+/** Datetime formats for both test locales, one of them pinned to UTC. */
+const TIME_ZONE_FORMATS = {
+    datetime: {
+        'en-US': { time: TIME, utcTime: { ...TIME, timeZone: 'UTC' } },
+        'fr-FR': { time: TIME },
+    },
+};
 
 /**
  * Boot the app with the default test options and any overrides.
@@ -1392,6 +1408,135 @@ describe('createFoundationWebApp', () => {
         });
     });
 
+    describe('time-zone wiring', () => {
+        /** A root rendering noon UTC through the named formats. */
+        const ClockRoot = defineComponent({
+            setup() {
+                const { d } = useI18n();
+
+                return () => h('p', [d(NOON_UTC, 'time'), ' ', d(NOON_UTC, 'utcTime')]);
+            },
+        });
+
+        /** Build seams whose stored time-zone preference is the zone. */
+        function seamsIn(zone: string): Seams {
+            const seams = makeSeams();
+
+            seams.storage.set('timeZone', zone);
+
+            return seams;
+        }
+
+        it('wires the time-zone service through the seams and exposes it on the handle', async () => {
+            const app = await bootApp({ platform: seamsIn('Asia/Tokyo') });
+
+            expect(app.services.timeZone.preference()).toBe('Asia/Tokyo');
+            expect(app.services.timeZone.resolved()).toBe('Asia/Tokyo');
+            expect(timeZone()).toBe(app.services.timeZone);
+
+            app.dispose();
+        });
+
+        it('honours the time-zone storage key', async () => {
+            const seams = seamsIn('Asia/Tokyo');
+
+            seams.storage.set('app.timeZone', 'Europe/Paris');
+
+            const app = await bootApp({ timeZone: { storageKey: 'app.timeZone' }, platform: seams });
+
+            expect(app.services.timeZone.preference()).toBe('Europe/Paris');
+
+            app.dispose();
+        });
+
+        it('renders named formats in the resolved zone and re-renders on each change', async () => {
+            const seams = seamsIn('Asia/Tokyo');
+            const host = seams.targetDocument.createElement('div');
+            const app = await bootApp({ root: ClockRoot, i18n: { formats: TIME_ZONE_FORMATS }, platform: seams });
+
+            await app.start(host);
+
+            expect(host.textContent).toBe('21:00 12:00');
+
+            app.services.timeZone.setPreference('America/New_York');
+            await nextTick();
+
+            expect(host.textContent).toBe('07:00 12:00');
+
+            app.services.timeZone.setPreference('UTC');
+            await nextTick();
+
+            expect(host.textContent).toBe('12:00 12:00');
+
+            app.dispose();
+        });
+
+        it('renders a local composer falling back to the named formats in the resolved zone', async () => {
+            const seams = seamsIn('Asia/Tokyo');
+            const host = seams.targetDocument.createElement('div');
+            const LocalClock = defineComponent({
+                setup() {
+                    const { d } = useI18n({ useScope: 'local' });
+
+                    return () => h('p', d(NOON_UTC, 'time'));
+                },
+            });
+            const app = await bootApp({ root: LocalClock, i18n: { formats: TIME_ZONE_FORMATS }, platform: seams });
+
+            await app.start(host);
+            app.services.timeZone.setPreference('America/New_York');
+            await nextTick();
+
+            expect(host.textContent).toBe('07:00');
+
+            app.dispose();
+        });
+
+        it('lets a call pass its own zone', async () => {
+            const app = await bootApp({ i18n: { formats: TIME_ZONE_FORMATS }, platform: seamsIn('Asia/Tokyo') });
+
+            expect(app.i18n.global.d(NOON_UTC, { key: 'time', timeZone: 'America/New_York' })).toBe('07:00');
+
+            app.dispose();
+        });
+
+        it('formats a locale switched to after a zone change in the new zone', async () => {
+            const app = await bootApp({ i18n: { formats: TIME_ZONE_FORMATS }, platform: seamsIn('Asia/Tokyo') });
+
+            app.services.timeZone.setPreference('America/New_York');
+            await app.services.localeSwitcher.switchTo('fr-FR');
+
+            expect(app.i18n.global.d(NOON_UTC, 'time')).toBe('07:00');
+
+            app.dispose();
+        });
+
+        it('reports a stored zone the runtime cannot use once the reporter is wired', async () => {
+            const reporter = new NullErrorReporter();
+            const captureSpy = vi.spyOn(reporter, 'captureError');
+            const app = await bootApp({
+                observability: { reporter: () => reporter },
+                platform: seamsIn('Not/AZone'),
+            });
+
+            expect(captureSpy).toHaveBeenCalledWith(expect.any(I18nError), { source: 'time-zone' });
+            expect(app.services.timeZone.preference()).toBe('Not/AZone');
+
+            app.dispose();
+        });
+
+        it('stops following the time-zone service once disposed', async () => {
+            const app = await bootApp({ i18n: { formats: TIME_ZONE_FORMATS }, platform: seamsIn('Asia/Tokyo') });
+            const disposeSpy = vi.spyOn(app.services.timeZone, 'dispose');
+
+            app.dispose();
+            app.services.timeZone.setPreference('America/New_York');
+
+            expect(disposeSpy).toHaveBeenCalledTimes(1);
+            expect(app.i18n.global.d(NOON_UTC, 'time')).toBe('21:00');
+        });
+    });
+
     describe('router wiring', () => {
         it('runs module guards on navigation and resolves unknown paths to the fallback module', async () => {
             const guarded: string[] = [];
@@ -1988,6 +2133,7 @@ describe('createFoundationWebApp', () => {
             recordStep(order, 'history.destroy', seams.history, 'destroy');
             recordStep(order, 'toasts.clear', toastService, 'clear');
             recordStep(order, 'confirm.cancelAll', confirmService, 'cancelAll');
+            recordStep(order, 'time-zone', app.services.timeZone, 'dispose');
             recordStep(order, 'color-scheme', app.services.colorScheme, 'dispose');
 
             app.dispose();
@@ -2009,13 +2155,14 @@ describe('createFoundationWebApp', () => {
                 'connectivity.stop',
                 'confirm.cancelAll',
                 'toasts.clear',
+                'time-zone',
                 'color-scheme',
             ]);
             expect(host.innerHTML).toBe('');
 
             app.dispose();
 
-            expect(order).toHaveLength(17);
+            expect(order).toHaveLength(18);
         });
 
         it('no longer recovers chunk failures once disposed', async () => {

@@ -40,7 +40,8 @@ export function createApplicationI18n(defaultLocale: string, formats?: LocaleFor
         legacy: false,
         locale: defaultLocale,
         messages: {},
-        ...(formats?.datetime === undefined ? {} : { datetimeFormats: formats.datetime }),
+        // vue-i18n writes format changes into the map it receives.
+        ...(formats?.datetime === undefined ? {} : { datetimeFormats: { ...formats.datetime } }),
         ...(formats?.number === undefined ? {} : { numberFormats: formats.number }),
     });
 }
