@@ -44,6 +44,16 @@ describe('createApplicationI18n', () => {
         });
     });
 
+    it('leaves the datetime formats it was given unchanged when a locale is reformatted', () => {
+        const datetime = Object.freeze({ 'en-GB': Object.freeze({ short: { year: 'numeric' } as const }) });
+        const i18n = createApplicationI18n('en-GB', { datetime });
+
+        i18n.global.setDateTimeFormat('en-GB', { short: { month: 'long' } });
+
+        expect(i18n.global.getDateTimeFormat('en-GB')).toEqual({ short: { month: 'long' } });
+        expect(datetime).toEqual({ 'en-GB': { short: { year: 'numeric' } } });
+    });
+
     it('installs number formats when provided', () => {
         const i18n = createApplicationI18n('en-GB', {
             number: { 'en-GB': { decimal: { style: 'decimal' } } },

@@ -34,10 +34,12 @@ export {
     installRealtime,
     installReporting,
     installStorage,
+    installTimeZone,
     installToasts,
     logger,
     realtime,
     reporting,
+    timeZone,
 } from '@sinemacula/foundation/app/services';
 
 /**
