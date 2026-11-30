@@ -1,5 +1,6 @@
 /**
- * Forbid snake_case object-literal keys; wire field names go through `wire()`.
+ * Forbid snake_case object-literal keys; wire field names go through named
+ * constants used as computed keys.
  *
  * @author      Ben Carey <bdmc@sinemacula.co.uk>
  * @copyright   2026 Sine Macula Limited
@@ -17,11 +18,12 @@ export default createRule({
     meta: {
         type: 'problem',
         docs: {
-            description: 'Forbid snake_case keys in object-literal construction; route wire fields through wire().',
+            description:
+                'Forbid snake_case keys in object-literal construction; map wire fields through named computed keys.',
         },
         schema: [],
         messages: {
-            snake: "Object key '{{key}}' is snake_case; map wire fields through wire() instead of a snake_case key.",
+            snake: "Object key '{{key}}' is snake_case; map wire fields at the gateway or mapper through a named constant as a computed key, or suppress this rule with a reason where a third-party API requires the key.",
         },
     },
     defaultOptions: [],

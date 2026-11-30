@@ -10,8 +10,13 @@ import { ruleTester } from './tester.js';
 
 ruleTester.run('no-snake-case-keys', rule, {
     valid: [
-        // wire() is the sanctioned path - no snake_case key.
-        { filename: 'src/http/client.ts', code: "const body = wire([['refresh_token', token]]);" },
+        // A named field constant as a computed key is the sanctioned path.
+        {
+            filename: 'src/http/client.ts',
+            code: "const REFRESH_TOKEN_FIELD = 'refresh_token'; const body = { [REFRESH_TOKEN_FIELD]: token };",
+        },
+        // Reading a wire field by string is fine.
+        { filename: 'src/http/client.ts', code: "const token = data['refresh_token'];" },
         // Destructuring an external payload is fine.
         { filename: 'src/http/client.ts', code: 'const { refresh_token } = response;' },
         // Declaring a type that models an external shape is fine.
