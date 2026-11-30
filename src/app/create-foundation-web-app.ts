@@ -744,29 +744,8 @@ async function bootFoundation<T extends FoundationConfig>(
 
     app.use(pinia);
 
-    recordPhase('color-scheme');
-
     const storage = options.platform?.storage ?? resolveBrowserStorage(platform.targetWindow);
-    const colorScheme = resolveColorScheme(storage, platform, options, sinks.onColorSchemeError);
-
-    teardowns.push(() => {
-        colorScheme.dispose();
-    });
-
-    recordPhase('time-zone');
-
-    const timeZone = wireTimeZone({
-        storage,
-        ...(options.timeZone?.storageKey === undefined ? {} : { storageKey: options.timeZone.storageKey }),
-        targetWindow: platform.targetWindow,
-        targetDocument: platform.targetDocument,
-        onError: sinks.onTimeZoneError,
-    });
-
-    teardowns.push(() => {
-        timeZone.dispose();
-    });
-
+    const { colorScheme, timeZone } = startPreferences(options, platform, storage, sinks, teardowns);
     const initialRoute = startInitialRoute(options, registry.modules, teardowns);
     const locale = prepareLocale(
         options,
@@ -777,17 +756,45 @@ async function bootFoundation<T extends FoundationConfig>(
         initialRoute?.owners ?? [],
     );
     const cookieSupport = provideCookieSupport(app, platform.targetWindow);
-    const toastService = options.notifications?.toasts ?? new ToastService();
-    const confirmService = options.notifications?.confirm ?? new ConfirmService();
-
-    teardowns.push(() => {
-        toastService.clear();
+    const { toastService, confirmService } = createNotifications(options, teardowns);
+    const core = await runFoundationCore(options, platform, runtimeUrl, sinks, {
+        registry,
+        pinia,
+        storage,
+        toastService,
+        confirmService,
     });
-    teardowns.push(() => {
-        confirmService.cancelAll();
-    });
 
-    const core = await bootFoundationCore<T>(
+    return {
+        ...core,
+        storage,
+        colorScheme,
+        timeZone,
+        cookieSupport,
+        registry,
+        app,
+        pinia,
+        toastService,
+        confirmService,
+        locale,
+        history: initialRoute?.history ?? null,
+    };
+}
+
+/**
+ * Run the foundation core over the head phases' services, registering the
+ * modules once the core has wired the reporter.
+ */
+function runFoundationCore<T extends FoundationConfig>(
+    options: FoundationWebAppOptions<T>,
+    platform: ResolvedPlatform,
+    runtimeUrl: string,
+    sinks: BootSinks,
+    head: Pick<AppFoundation<T>, 'registry' | 'pinia' | 'storage' | 'toastService' | 'confirmService'>,
+): ReturnType<typeof bootFoundationCore<T>> {
+    const { registry, pinia, storage, toastService, confirmService } = head;
+
+    return bootFoundationCore<T>(
         {
             runtime: { url: runtimeUrl },
             createEnvironment: options.config.createEnvironment,
@@ -810,21 +817,63 @@ async function bootFoundation<T extends FoundationConfig>(
         },
         { fetchFn: platform.fetchFn },
     );
+}
 
-    return {
-        ...core,
+/**
+ * Run the colour-scheme and time-zone phases, starting each preference service
+ * and queueing its disposal.
+ */
+function startPreferences<T extends FoundationConfig>(
+    options: FoundationWebAppOptions<T>,
+    platform: ResolvedPlatform,
+    storage: KeyValueStorage,
+    sinks: BootSinks,
+    teardowns: TeardownStack,
+): Pick<AppFoundation<T>, 'colorScheme' | 'timeZone'> {
+    recordPhase('color-scheme');
+
+    const colorScheme = resolveColorScheme(storage, platform, options, sinks.onColorSchemeError);
+
+    teardowns.push(() => {
+        colorScheme.dispose();
+    });
+
+    recordPhase('time-zone');
+
+    const timeZone = wireTimeZone({
         storage,
-        colorScheme,
-        timeZone,
-        cookieSupport,
-        registry,
-        app,
-        pinia,
-        toastService,
-        confirmService,
-        locale,
-        history: initialRoute?.history ?? null,
-    };
+        ...(options.timeZone?.storageKey === undefined ? {} : { storageKey: options.timeZone.storageKey }),
+        targetWindow: platform.targetWindow,
+        targetDocument: platform.targetDocument,
+        onError: sinks.onTimeZoneError,
+    });
+
+    teardowns.push(() => {
+        timeZone.dispose();
+    });
+
+    return { colorScheme, timeZone };
+}
+
+/**
+ * Take the application's notification services, or create them, queueing the
+ * pending toasts and dialogs to be cleared on teardown.
+ */
+function createNotifications<T extends FoundationConfig>(
+    options: FoundationWebAppOptions<T>,
+    teardowns: TeardownStack,
+): Pick<AppFoundation<T>, 'toastService' | 'confirmService'> {
+    const toastService = options.notifications?.toasts ?? new ToastService();
+    const confirmService = options.notifications?.confirm ?? new ConfirmService();
+
+    teardowns.push(() => {
+        toastService.clear();
+    });
+    teardowns.push(() => {
+        confirmService.cancelAll();
+    });
+
+    return { toastService, confirmService };
 }
 
 /**
@@ -905,18 +954,7 @@ async function wireAppIntegration<T extends FoundationConfig>(
     recordPhase('chunk-recovery');
 
     // Must precede app.use(router), which starts the first navigation.
-    const chunkRecoveryTeardown = resolveChunkRecovery(
-        router,
-        tabRecoveryStorage(platform.targetWindow),
-        observability.reporter,
-        platform.clock,
-        options.monitors?.chunkRecovery,
-    );
-
-    if (chunkRecoveryTeardown !== null) {
-        teardowns.push(chunkRecoveryTeardown);
-    }
-
+    startChunkRecovery(options, platform, router, observability, teardowns);
     app.use(router);
 
     recordPhase('error-handling');
@@ -954,6 +992,29 @@ async function wireAppIntegration<T extends FoundationConfig>(
     );
 
     return { router, realtime };
+}
+
+/**
+ * Install chunk-load recovery on the router, unless it is disabled.
+ */
+function startChunkRecovery<T extends FoundationConfig>(
+    options: FoundationWebAppOptions<T>,
+    platform: ResolvedPlatform,
+    router: Router,
+    observability: WiredObservability,
+    teardowns: TeardownStack,
+): void {
+    const teardown = resolveChunkRecovery(
+        router,
+        tabRecoveryStorage(platform.targetWindow),
+        observability.reporter,
+        platform.clock,
+        options.monitors?.chunkRecovery,
+    );
+
+    if (teardown !== null) {
+        teardowns.push(teardown);
+    }
 }
 
 /**
