@@ -2,7 +2,7 @@
  * Base layer over the shared design tokens; components use scoped styles.
  */
 
-@import "./theme.css";
+@import './theme.css';
 
 *,
 *::before,
