@@ -458,7 +458,29 @@ innermost folder. Paths are read relative to the working directory, so run ESLin
 
 ### `no-snake-case-keys`
 
-Forbids snake_case object-literal keys, computed string keys included; map wire fields through `wire()` instead.
+Forbids snake_case object-literal keys, computed string keys included, so wire field names stay at the boundary
+instead of spreading through application code. Map them in the gateway or mapper that talks to the API, naming each
+field once as a constant and using it as a computed key, which is how the foundation's own session gateway builds its
+bodies; reading a payload by string key or destructuring it is allowed:
+
+```ts
+const REFRESH_TOKEN_FIELD = 'refresh_token';
+
+const body = { [REFRESH_TOKEN_FIELD]: refreshToken };
+const accessToken = data['access_token'];
+```
+
+This is a convention the rule does not enforce: a constant passes anywhere. Where a third-party API requires
+snake_case keys, such as an SDK's options, suppress the rule on the line above each such property, with the reason:
+
+```ts
+mixpanel.init(token, {
+    // eslint-disable-next-line @sinemacula/foundation-web/no-snake-case-keys -- Mixpanel option names
+    api_host: apiHost,
+    // eslint-disable-next-line @sinemacula/foundation-web/no-snake-case-keys -- Mixpanel option names
+    property_blacklist: ['$current_url'],
+});
+```
 
 ### `module-import-boundary`
 
