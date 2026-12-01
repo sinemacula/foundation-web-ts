@@ -5,7 +5,6 @@
  * @copyright   2026 Sine Macula Limited
  */
 
-import type { FormatPreferencesService } from '@sinemacula/foundation/i18n/format-preferences-service';
 import {
     type CalendarDate,
     formatNumericDate,
@@ -13,11 +12,11 @@ import {
     parseNumericDate,
     resolveNumericDateShape,
 } from '@sinemacula/foundation/i18n/numeric-date';
-import type { TimeZoneService } from '@sinemacula/foundation/i18n/time-zone-service';
-import type { ComputedRef, InjectionKey } from 'vue';
+import type { ComputedRef } from 'vue';
 import { computed, inject, onScopeDispose, shallowRef } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { toCalendarDate } from '../i18n/calendar-date';
+import { FORMAT_PREFERENCES_SERVICE, TIME_ZONE_SERVICE } from './preference-services';
 
 /**
  * Thrown by {@link useNumericDate} when the preference services are not
@@ -34,12 +33,6 @@ export class NumericDateUnavailableError extends Error {
         this.name = 'NumericDateUnavailableError';
     }
 }
-
-/** Provides the application's format preferences service to its components. */
-export const FORMAT_PREFERENCES_SERVICE: InjectionKey<FormatPreferencesService> = Symbol('format-preferences-service');
-
-/** Provides the application's time-zone service to its components. */
-export const TIME_ZONE_SERVICE: InjectionKey<TimeZoneService> = Symbol('time-zone-service');
 
 /**
  * Options for formatting a numeric date.

@@ -68,7 +68,7 @@ import type { WireHttpClientTools } from '@sinemacula/foundation/app/wire-http-c
 import type { LocaleWiringConfig, StartedLocale } from './wire-locale';
 import { assertSameLocales, startLocale } from './wire-locale';
 import { CONNECTIVITY_MONITOR } from '../composables/use-connectivity';
-import { FORMAT_PREFERENCES_SERVICE, TIME_ZONE_SERVICE } from '../composables/use-numeric-date';
+import { FORMAT_PREFERENCES_SERVICE, TIME_ZONE_SERVICE } from '../composables/preference-services';
 import { COOKIE_SUPPORT } from '../composables/use-cookies-accepted';
 import type { ConnectivityWiring, UpdateMonitorWiring, WiredMonitors } from './wire-monitors';
 import { createConnectivityMonitor, wireMonitors } from './wire-monitors';

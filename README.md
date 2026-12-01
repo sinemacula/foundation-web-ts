@@ -314,6 +314,9 @@ function commit(text: string): boolean {
 
 A native `<input type="date">` cannot take a custom shape, as the browser draws it.
 
+Outside a booted application, such as in a component test, provide the services under `FORMAT_PREFERENCES_SERVICE` and
+`TIME_ZONE_SERVICE` (`./composables/preference-services`).
+
 #### Entry point
 
 The whole composition root is one call. The canonical example is the playground's (`playground/src/boot.ts`, called

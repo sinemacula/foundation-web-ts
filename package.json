@@ -48,6 +48,10 @@
             "types": "./dist/composables/use-focus-trap.d.ts",
             "import": "./dist/composables/use-focus-trap.js"
         },
+        "./composables/preference-services": {
+            "types": "./dist/composables/preference-services.d.ts",
+            "import": "./dist/composables/preference-services.js"
+        },
         "./composables/use-numeric-date": {
             "types": "./dist/composables/use-numeric-date.d.ts",
             "import": "./dist/composables/use-numeric-date.js"
