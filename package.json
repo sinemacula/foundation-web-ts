@@ -48,6 +48,14 @@
             "types": "./dist/composables/use-focus-trap.d.ts",
             "import": "./dist/composables/use-focus-trap.js"
         },
+        "./composables/preference-services": {
+            "types": "./dist/composables/preference-services.d.ts",
+            "import": "./dist/composables/preference-services.js"
+        },
+        "./composables/use-numeric-date": {
+            "types": "./dist/composables/use-numeric-date.d.ts",
+            "import": "./dist/composables/use-numeric-date.js"
+        },
         "./config/web-environment": {
             "types": "./dist/config/web-environment.d.ts",
             "import": "./dist/config/web-environment.js"
@@ -55,6 +63,10 @@
         "./i18n/application-i18n": {
             "types": "./dist/i18n/application-i18n.d.ts",
             "import": "./dist/i18n/application-i18n.js"
+        },
+        "./i18n/calendar-date": {
+            "types": "./dist/i18n/calendar-date.d.ts",
+            "import": "./dist/i18n/calendar-date.js"
         },
         "./module/module": {
             "types": "./dist/module/module.d.ts",
@@ -183,7 +195,7 @@
         "typescript-eslint": "^8",
         "vue": ">=3.5",
         "vue-eslint-parser": ">=10",
-        "vue-i18n": ">=11",
+        "vue-i18n": ">=11.4.8",
         "vue-router": ">=4"
     },
     "peerDependenciesMeta": {
@@ -236,6 +248,6 @@
         }
     },
     "dependencies": {
-        "@sinemacula/foundation": "^0.4.0"
+        "@sinemacula/foundation": "^0.5.0"
     }
 }

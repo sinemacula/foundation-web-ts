@@ -13,8 +13,11 @@
                 "./src/composables/use-cookies-accepted.ts"
             ],
             "@sinemacula/foundation-web/composables/use-focus-trap": ["./src/composables/use-focus-trap.ts"],
+            "@sinemacula/foundation-web/composables/preference-services": ["./src/composables/preference-services.ts"],
+            "@sinemacula/foundation-web/composables/use-numeric-date": ["./src/composables/use-numeric-date.ts"],
             "@sinemacula/foundation-web/config/web-environment": ["./src/config/web-environment.ts"],
             "@sinemacula/foundation-web/i18n/application-i18n": ["./src/i18n/application-i18n.ts"],
+            "@sinemacula/foundation-web/i18n/calendar-date": ["./src/i18n/calendar-date.ts"],
             "@sinemacula/foundation-web/module/module": ["./src/module/module.ts"],
             "@sinemacula/foundation-web/notifications/confirm-service": ["./src/notifications/confirm-service.ts"],
             "@sinemacula/foundation-web/notifications/toast-service": ["./src/notifications/toast-service.ts"],

@@ -21,6 +21,7 @@ import type { ConnectivityMonitor } from '@sinemacula/foundation/connectivity/co
 import type { UpdateMonitor } from '../updates/update-monitor';
 import { CONNECTIVITY_MONITOR, useConnectivity } from '../composables/use-connectivity';
 import { useCookiesAccepted } from '../composables/use-cookies-accepted';
+import { useNumericDate } from '../composables/use-numeric-date';
 import { createCookieWindow } from '../cookies/test-support/cookie-window';
 import { createWebEnvironment } from '../config/web-environment';
 import type * as DocumentTitle from '../i18n/document-title';
@@ -55,6 +56,7 @@ import {
     colorScheme,
     confirmDialogs,
     featureFlags,
+    formatPreferences,
     localeSwitcher,
     logger,
     realtime,
@@ -127,6 +129,7 @@ const BOOT_PHASE_ORDER = [
     'application',
     'color-scheme',
     'time-zone',
+    'format-preferences',
     'runtime-environment',
     'configuration',
     'storage',
@@ -487,6 +490,9 @@ const TIME_ZONE_FORMATS = {
         'fr-FR': { time: TIME },
     },
 };
+
+/** A time of day in the locale's clock. */
+const CLOCK_FORMATS = { datetime: { 'en-US': { clock: { hour: 'numeric', minute: '2-digit' } } } } as const;
 
 /**
  * Boot the app with the default test options and any overrides.
@@ -1534,6 +1540,142 @@ describe('createFoundationWebApp', () => {
 
             expect(disposeSpy).toHaveBeenCalledTimes(1);
             expect(app.i18n.global.d(NOON_UTC, 'time')).toBe('21:00');
+        });
+    });
+
+    describe('format-preferences wiring', () => {
+        /** Build seams whose stored format preferences are the given JSON. */
+        function seamsWith(stored: string): Seams {
+            const seams = makeSeams();
+
+            seams.storage.set('formatPreferences', stored);
+
+            return seams;
+        }
+
+        it('wires the format preferences service through the seams and exposes it on the handle', async () => {
+            const app = await bootApp({ platform: seamsWith('{"hourCycle":"h23"}') });
+
+            expect(app.services.formatPreferences.preferences()).toEqual({ hourCycle: 'h23', numericDate: 'auto' });
+            expect(formatPreferences()).toBe(app.services.formatPreferences);
+
+            app.dispose();
+        });
+
+        it('honours the format preferences storage key', async () => {
+            const seams = seamsWith('{"hourCycle":"h23"}');
+
+            seams.storage.set('app.formats', '{"hourCycle":"h12"}');
+
+            const app = await bootApp({ formatPreferences: { storageKey: 'app.formats' }, platform: seams });
+
+            expect(app.services.formatPreferences.preferences().hourCycle).toBe('h12');
+
+            app.dispose();
+        });
+
+        it('renders named formats in the preferred clock and zone, re-rendering on each change', async () => {
+            const seams = seamsWith('{"hourCycle":"h23"}');
+            const host = seams.targetDocument.createElement('div');
+            const Clock = defineComponent({
+                setup() {
+                    const { d } = useI18n();
+
+                    return () => h('p', d(NOON_UTC, 'clock'));
+                },
+            });
+
+            seams.storage.set('timeZone', 'Asia/Tokyo');
+
+            const app = await bootApp({ root: Clock, i18n: { formats: CLOCK_FORMATS }, platform: seams });
+
+            await app.start(host);
+
+            expect(host.textContent).toBe('21:00');
+
+            app.services.formatPreferences.update({ hourCycle: 'h12' });
+            await nextTick();
+
+            expect(host.textContent).toBe('9:00 PM');
+
+            app.services.timeZone.setPreference('UTC');
+            await nextTick();
+
+            expect(host.textContent).toBe('12:00 PM');
+
+            app.dispose();
+        });
+
+        it('provides numeric dates that follow the preference and zone', async () => {
+            const seams = makeSeams();
+            const host = seams.targetDocument.createElement('div');
+            const Today = defineComponent({
+                setup() {
+                    const dates = useNumericDate();
+
+                    return () => h('p', dates.format(Date.UTC(2026, 2, 4, 23, 30)));
+                },
+            });
+            const app = await bootApp({ root: Today, platform: seams });
+
+            app.services.timeZone.setPreference('UTC');
+            await app.start(host);
+
+            expect(host.textContent).toBe('3/4/2026');
+
+            app.services.formatPreferences.update({ numericDate: { order: 'ymd', separator: '-' } });
+            app.services.timeZone.setPreference('Asia/Tokyo');
+            await nextTick();
+
+            expect(host.textContent).toBe('2026-03-05');
+
+            app.dispose();
+        });
+
+        it('reports unreadable stored preferences once the reporter is wired', async () => {
+            const reporter = new NullErrorReporter();
+            const captureSpy = vi.spyOn(reporter, 'captureError');
+            const app = await bootApp({ observability: { reporter: () => reporter }, platform: seamsWith('{') });
+
+            expect(captureSpy).toHaveBeenCalledWith(expect.any(I18nError), { source: 'format-preferences' });
+            expect(app.services.formatPreferences.preferences()).toEqual({ hourCycle: 'auto', numericDate: 'auto' });
+
+            app.dispose();
+        });
+
+        it('reports held preference errors when the boot fails after the reporter is wired', async () => {
+            const reporter = new NullErrorReporter();
+            const captureSpy = vi.spyOn(reporter, 'captureError');
+            const seams = seamsWith('{');
+
+            seams.storage.set('timeZone', 'Not/AZone');
+
+            await bootFailure(
+                bootApp({
+                    modules: [
+                        homeModule({
+                            register: () => {
+                                throw new Error('register failure');
+                            },
+                        }),
+                    ],
+                    observability: { reporter: () => reporter },
+                    platform: seams,
+                }),
+            );
+
+            expect(captureSpy).toHaveBeenCalledWith(expect.any(I18nError), { source: 'time-zone' });
+            expect(captureSpy).toHaveBeenCalledWith(expect.any(I18nError), { source: 'format-preferences' });
+        });
+
+        it('stops following the format preferences once disposed', async () => {
+            const app = await bootApp({ i18n: { formats: CLOCK_FORMATS }, platform: seamsWith('{"hourCycle":"h23"}') });
+
+            app.services.timeZone.setPreference('UTC');
+            app.dispose();
+            app.services.formatPreferences.update({ hourCycle: 'h12' });
+
+            expect(app.i18n.global.d(NOON_UTC, 'clock')).toBe('12:00');
         });
     });
 

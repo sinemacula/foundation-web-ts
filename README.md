@@ -30,12 +30,12 @@ adapters and services below.
 | -------------------- | --------------------------------------------------------------------------------------------------------------------- | --------------------------------- | --------- |
 | `src/activity/`      | Detects when the user has stopped interacting, for policies like auto-logout                                          | `IdleMonitor` (no port)           | no        |
 | `src/app/`           | The composition root: `createFoundationWebApp` wires every subsystem in order, plus the service holders and accessors | `createFoundationWebApp`          | runtime   |
-| `src/composables/`   | Reusable Vue composables: connectivity, cookie support, focus trap, pagination, route-query state                     | -                                 | runtime   |
+| `src/composables/`   | Reusable Vue composables: connectivity, cookie support, focus trap, numeric dates, pagination, route-query state      | -                                 | runtime   |
 | `src/config/`        | The web environment over build-time variables and the runtime document                                                | `EnvironmentSource`               | no        |
 | `src/connectivity/`  | Confirmed browser connectivity: online/offline hints, site reachability probes, paused while the page is hidden       | `ConnectivityMonitor`             | no        |
 | `src/cookies/`       | Whether the browser keeps the cookies the application relies on, checked once per page load                           | `CookieSupport` (no port)         | no        |
 | `src/feature-flags/` | The `useFeatureFlag` composable over the foundation feature-flag provider                                             | `FeatureFlags`                    | runtime   |
-| `src/i18n/`          | Detects and persists the active locale and time zone, wires vue-i18n, and syncs the document title                    | `LocaleSwitcher` (service)        | runtime   |
+| `src/i18n/`          | Locale, time-zone and format preferences, vue-i18n with zoned named formats, calendar dates, document-title sync      | `LocaleSwitcher` (service)        | runtime   |
 | `src/module/`        | The feature-module contract and the registry that validates, orders, boots and collects messages from modules         | `ModuleDefinition` (contract)     | type-only |
 | `src/notifications/` | Toast and confirm-dialog services - state and lifecycle only; rendering stays app-side                                | `ToastService` / `ConfirmService` | runtime   |
 | `src/query/`         | List-query, resource and API-query composables over the foundation `ApiQuery` and `ResourceClient`                    | `ResourceClient` (service)        | runtime   |
@@ -137,8 +137,8 @@ large.
 
 `createFoundationWebApp` (`src/app/create-foundation-web-app.ts`) assembles a complete application from the kernel: it
 fetches the runtime environment document, freezes the configuration, installs every service singleton, runs the module
-lifecycle and wires the colour scheme, time zone, i18n, routing, observability, chunk recovery, realtime and the release
-monitors.
+lifecycle and wires the colour scheme, time zone, format preferences, i18n, routing, observability, chunk recovery,
+realtime and the release monitors.
 The phase order is fixed, so the boot's ordering constraints are structural: notifications and observability before the
 HTTP client, storage before stores, stores before i18n and the router, chunk recovery before the first navigation.
 
@@ -152,20 +152,21 @@ The application's configuration definition must structurally satisfy `Foundation
 Top-level: `root` (the component mounted by `start()`), `modules` (the explicit ordered module list) and an optional
 `pinia` instance (injectable for tests; defaults to a fresh one). Everything else is grouped:
 
-| Group           | Configures                                                                                                                        |
-|-----------------|-----------------------------------------------------------------------------------------------------------------------------------|
-| `config`        | `createEnvironment` + `define` + `runtimeUrl` - environment construction and the frozen tree                                      |
-| `http`          | `interceptors`, `onResponseError`, `unexpectedErrorToastKey`, `client` - the HTTP client build                                    |
-| `i18n`          | `sharedLoaders`, `formats`, `localeStorageKey`, `duplicateNamespaceStrategy`, `loadFallbackMessages`, `locales`, `moduleMessages` |
-| `router`        | `preloadInitialRoute` - load the first page's lazy components during the boot                                                     |
-| `colorScheme`   | `defaultPreference` (default `system`), `storageKey` (default `theme`), `themeColors` for `theme-color`                           |
-| `timeZone`      | `storageKey` (default `timeZone`) - the persisted time-zone preference                                                            |
-| `observability` | `reporter` / `analytics` / `logger` adapter factories over the frozen config                                                      |
-| `featureFlags`  | Provider factory; defaults to the static adapter over `featureFlags.flags`                                                        |
-| `realtime`      | Opt-in connection factory; installed into the realtime holder, disconnected on dispose                                            |
-| `notifications` | `toasts` / `confirm` service instances - state only, rendering hosts stay application-side                                        |
-| `monitors`      | `updates`, `connectivity` and `chunkRecovery` - release monitoring and chunk-load recovery                                        |
-| `platform`      | `fetchFn`, `storage`, `targetWindow`, `targetDocument`, `clock`, `schedule`, `history`, `localeCandidates`                        |
+| Group               | Configures                                                                                                                        |
+|---------------------|-----------------------------------------------------------------------------------------------------------------------------------|
+| `config`            | `createEnvironment` + `define` + `runtimeUrl` - environment construction and the frozen tree                                      |
+| `http`              | `interceptors`, `onResponseError`, `unexpectedErrorToastKey`, `client` - the HTTP client build                                    |
+| `i18n`              | `sharedLoaders`, `formats`, `localeStorageKey`, `duplicateNamespaceStrategy`, `loadFallbackMessages`, `locales`, `moduleMessages` |
+| `router`            | `preloadInitialRoute` - load the first page's lazy components during the boot                                                     |
+| `colorScheme`       | `defaultPreference` (default `system`), `storageKey` (default `theme`), `themeColors` for `theme-color`                           |
+| `timeZone`          | `storageKey` (default `timeZone`) - the persisted time-zone preference                                                            |
+| `formatPreferences` | `storageKey` (default `formatPreferences`) - the persisted clock and numeric date preferences                                     |
+| `observability`     | `reporter` / `analytics` / `logger` adapter factories over the frozen config                                                      |
+| `featureFlags`      | Provider factory; defaults to the static adapter over `featureFlags.flags`                                                        |
+| `realtime`          | Opt-in connection factory; installed into the realtime holder, disconnected on dispose                                            |
+| `notifications`     | `toasts` / `confirm` service instances - state only, rendering hosts stay application-side                                        |
+| `monitors`          | `updates`, `connectivity` and `chunkRecovery` - release monitoring and chunk-load recovery                                        |
+| `platform`          | `fetchFn`, `storage`, `targetWindow`, `targetDocument`, `clock`, `schedule`, `history`, `localeCandidates`                        |
 
 Defaults and behaviours worth knowing:
 
@@ -221,6 +222,12 @@ Defaults and behaviours worth knowing:
   name and formats a local composer defines keep the browser's, and a format set at runtime can be replaced when the
   zone changes. A signed-in account's zone taking precedence stays with the application: pass it at the call, as
   `setPreference` would overwrite the device's choice.
+- `services.formatPreferences` (also `formatPreferences()`) holds the clock (`auto`, `h12` or `h23`) and the numeric
+  date format (`auto` or an explicit order and separator). The clock applies to every named format in `i18n.formats`
+  that shows an hour (`hour` or `timeStyle`) in the same rebuild as the zone; `auto` keeps the locale's. A format that
+  sets `hourCycle` or `hour12` keeps its own, and a call's options win over the format's, except that a call's
+  `hourCycle` cannot override a format's `hour12`, which takes precedence in `Intl`. `hour12` is never written. A
+  failing `update()` throws to the caller, and changes made to the storage elsewhere are not observed.
 - A navigation redirected by middleware more than ten times fails with a `RedirectLoopError`
   (`./router/redirect-loop-error`) through the router's error flow instead of looping.
 - The `platform` seams thread to every subsystem and to module hooks (as `ResolvedPlatform`), which is how tests drive
@@ -264,6 +271,51 @@ application handle exposes the same `CookieSupport` as `services.cookieSupport`:
 ```ts
 const cookiesAccepted = useCookiesAccepted();
 ```
+
+#### Numeric dates
+
+`useNumericDate()` (`./composables/use-numeric-date`) writes and reads numeric dates such as `04/03/2026` in the
+application's locale and the user's numeric date preference, for date inputs and table columns alike. Its `shape`,
+`format` and `parse` follow both, so a template re-renders when either changes. `format` takes a `CalendarDate` or an
+instant, which it reduces to its date in the resolved zone unless the call passes `{ timeZone }`:
+
+```ts
+const dates = useNumericDate();
+
+dates.format({ year: 2026, month: 3, day: 4 });
+dates.format(invoice.issuedAt, { timeZone: 'Europe/London' });
+dates.parse('04/03/2026'); // { year: 2026, month: 3, day: 4 }, or null
+```
+
+A date input holds the shape it started editing with, so a preference or locale change never reinterprets half-typed
+text. Take a `snapshot()` when the edit starts, parse with it on commit, and keep the model as an ISO `YYYY-MM-DD` date
+through `formatIsoDate` and `parseIsoDate` (`./i18n/calendar-date`, beside `toCalendarDate(instant, timeZone)`):
+
+```ts
+let editing: NumericDateCodec | null = null;
+
+function begin(): void {
+    editing ??= dates.snapshot();
+}
+
+function commit(text: string): boolean {
+    const date = (editing ?? dates.snapshot()).parse(text);
+
+    if (date === null) {
+        return false;
+    }
+
+    model.value = formatIsoDate(date);
+    editing = null;
+
+    return true;
+}
+```
+
+A native `<input type="date">` cannot take a custom shape, as the browser draws it.
+
+Outside a booted application, such as in a component test, provide the services under `FORMAT_PREFERENCES_SERVICE` and
+`TIME_ZONE_SERVICE` (`./composables/preference-services`).
 
 #### Entry point
 
@@ -351,6 +403,7 @@ guarantees happens before mount:
 | `featureFlags()`           | The feature-flag adapter                                              |
 | `colorScheme()`            | The colour-scheme service                                             |
 | `timeZone()`               | The time-zone service                                                 |
+| `formatPreferences()`      | The clock and numeric date preferences service                        |
 | `localeSwitcher()`         | The locale switcher                                                   |
 | `realtime()`               | The realtime connection (installed only when the application opts in) |
 

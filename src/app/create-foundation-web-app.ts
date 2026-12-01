@@ -34,7 +34,7 @@ import type {
     ModuleMessageLoader,
 } from '../i18n/application-i18n';
 import { RouteMessages, ownedModuleRoutes, routeOwners } from '../i18n/route-messages';
-import { bindTimeZoneFormats } from '../i18n/time-zone-formats';
+import { bindDateTimeFormats } from '../i18n/datetime-formats';
 import type { Logger } from '@sinemacula/foundation/logging/logger';
 import type { LocaleMessages, ModuleDefinition, ResolvedPlatform, ScheduleTask } from '../module/module';
 import { collectModuleRoutes, scheduleOnTimers } from '../module/module';
@@ -53,6 +53,7 @@ import type { KeyValueStorage } from '@sinemacula/foundation/storage/key-value-s
 import { MemoryStorage } from '@sinemacula/foundation/storage/memory-storage';
 import type { ColorSchemePreference } from '@sinemacula/foundation/theme/color-scheme';
 import type { ColorSchemeService } from '@sinemacula/foundation/theme/color-scheme-service';
+import type { FormatPreferencesService } from '@sinemacula/foundation/i18n/format-preferences-service';
 import type { TimeZoneService } from '@sinemacula/foundation/i18n/time-zone-service';
 import type { UpdateMonitor } from '../updates/update-monitor';
 import { BootFailureReporter, createBootFailureReference } from './boot-failure';
@@ -62,10 +63,12 @@ import type { FoundationConfig } from '@sinemacula/foundation/app/foundation-con
 import { wireChunkRecovery } from './wire-chunk-recovery';
 import { wireColorScheme } from './wire-color-scheme';
 import { wireTimeZone } from './wire-time-zone';
+import { wireFormatPreferences } from './wire-format-preferences';
 import type { WireHttpClientTools } from '@sinemacula/foundation/app/wire-http-client';
 import type { LocaleWiringConfig, StartedLocale } from './wire-locale';
 import { assertSameLocales, startLocale } from './wire-locale';
 import { CONNECTIVITY_MONITOR } from '../composables/use-connectivity';
+import { FORMAT_PREFERENCES_SERVICE, TIME_ZONE_SERVICE } from '../composables/preference-services';
 import { COOKIE_SUPPORT } from '../composables/use-cookies-accepted';
 import type { ConnectivityWiring, UpdateMonitorWiring, WiredMonitors } from './wire-monitors';
 import { createConnectivityMonitor, wireMonitors } from './wire-monitors';
@@ -85,6 +88,7 @@ const BOOT_PHASES = [
     'application',
     'color-scheme',
     'time-zone',
+    'format-preferences',
     'runtime-environment',
     'configuration',
     'storage',
@@ -230,6 +234,14 @@ export interface FoundationWebTimeZoneOptions {
 }
 
 /**
+ * Format-preference options.
+ */
+export interface FoundationWebFormatPreferencesOptions {
+    /** The storage key the preferences persist under. Default 'formatPreferences'. */
+    readonly storageKey?: string;
+}
+
+/**
  * Colour-scheme options.
  */
 export interface FoundationWebColorSchemeOptions {
@@ -366,6 +378,9 @@ export interface FoundationWebAppOptions<T extends FoundationConfig> {
     /** Time-zone options. */
     readonly timeZone?: FoundationWebTimeZoneOptions;
 
+    /** Clock and numeric date preference options. */
+    readonly formatPreferences?: FoundationWebFormatPreferencesOptions;
+
     /** Observability adapter factories. */
     readonly observability?: FoundationWebObservabilityOptions<T>;
 
@@ -424,6 +439,9 @@ export interface FoundationWebServices<T extends object> {
 
     /** The time-zone service, whose resolved zone the named datetime formats use. */
     readonly timeZone: TimeZoneService;
+
+    /** The clock and numeric date preferences, whose clock the named datetime formats use. */
+    readonly formatPreferences: FormatPreferencesService;
 
     /** Whether the browser keeps cookies, checked once at boot. */
     readonly cookieSupport: CookieSupport;
@@ -508,6 +526,9 @@ interface AppFoundation<T extends FoundationConfig> {
     /** The installed time-zone service. */
     readonly timeZone: TimeZoneService;
 
+    /** The installed format preferences service. */
+    readonly formatPreferences: FormatPreferencesService;
+
     /** Whether the browser keeps cookies, provided to components. */
     readonly cookieSupport: CookieSupport;
 
@@ -577,6 +598,9 @@ interface BootSinks {
     /** Receives time-zone errors, held until a reporter is wired. */
     readonly onTimeZoneError: (error: unknown) => void;
 
+    /** Receives format-preference errors, held until a reporter is wired. */
+    readonly onFormatPreferencesError: (error: unknown) => void;
+
     /** Receives the reporter as soon as the core has wired it. */
     readonly onReporter: (reporter: ErrorReporter) => void;
 
@@ -604,35 +628,12 @@ export async function createFoundationWebApp<T extends FoundationConfig>(
     const runtimeUrl = options.config.runtimeUrl ?? RUNTIME_ENVIRONMENT_URL;
     const teardowns = new TeardownStack();
 
-    const colorSchemeErrors = new DeferredErrorSink('color-scheme');
-    const timeZoneErrors = new DeferredErrorSink('time-zone');
-    const fallbackErrors = new DeferredErrorSink('i18n-fallback');
     const bootFailures = new BootFailureReporter(options.observability?.reference ?? createBootFailureReference);
     const transportHints = new LateHintSink();
 
     try {
-        const foundation = await bootFoundation(
-            options,
-            platform,
-            runtimeUrl,
-            {
-                onColorSchemeError: colorSchemeErrors.report,
-                onTimeZoneError: timeZoneErrors.report,
-                onReporter: reporter => {
-                    bootFailures.attach(reporter);
-                    fallbackErrors.attach(reporter);
-                },
-                onTransport: transportHints.hint,
-                onFallbackError: (error, locale) => {
-                    fallbackErrors.report(error, { locale });
-                },
-            },
-            teardowns,
-        );
-
-        colorSchemeErrors.attach(foundation.observability.reporter);
-        timeZoneErrors.attach(foundation.observability.reporter);
-
+        const sinks = createBootSinks(bootFailures, transportHints);
+        const foundation = await bootFoundation(options, platform, runtimeUrl, sinks, teardowns);
         const connectivity = startConnectivity(options, platform, runtimeUrl, foundation, teardowns);
 
         transportHints.attach(connectivity);
@@ -648,6 +649,38 @@ export async function createFoundationWebApp<T extends FoundationConfig>(
             bootFailures.report(error, () => teardowns.drain()),
         );
     }
+}
+
+/**
+ * The sinks the foundation phases feed, each holding its errors until the core
+ * wires the reporter, which then also receives a boot failure.
+ */
+function createBootSinks(bootFailures: BootFailureReporter, transportHints: LateHintSink): BootSinks {
+    const colorSchemeErrors = new DeferredErrorSink('color-scheme');
+    const timeZoneErrors = new DeferredErrorSink('time-zone');
+    const formatPreferencesErrors = new DeferredErrorSink('format-preferences');
+    const fallbackErrors = new DeferredErrorSink('i18n-fallback');
+
+    return {
+        onColorSchemeError: colorSchemeErrors.report,
+        onTimeZoneError: timeZoneErrors.report,
+        onFormatPreferencesError: formatPreferencesErrors.report,
+        onReporter: reporter => {
+            for (const sink of [
+                bootFailures,
+                fallbackErrors,
+                colorSchemeErrors,
+                timeZoneErrors,
+                formatPreferencesErrors,
+            ]) {
+                sink.attach(reporter);
+            }
+        },
+        onTransport: transportHints.hint,
+        onFallbackError: (error, locale) => {
+            fallbackErrors.report(error, { locale });
+        },
+    };
 }
 
 /**
@@ -745,7 +778,7 @@ async function bootFoundation<T extends FoundationConfig>(
     app.use(pinia);
 
     const storage = options.platform?.storage ?? resolveBrowserStorage(platform.targetWindow);
-    const { colorScheme, timeZone } = startPreferences(options, platform, storage, sinks, teardowns);
+    const preferences = startPreferences(options, app, platform, storage, sinks, teardowns);
     const initialRoute = startInitialRoute(options, registry.modules, teardowns);
     const locale = prepareLocale(
         options,
@@ -767,9 +800,8 @@ async function bootFoundation<T extends FoundationConfig>(
 
     return {
         ...core,
+        ...preferences,
         storage,
-        colorScheme,
-        timeZone,
         cookieSupport,
         registry,
         app,
@@ -820,16 +852,18 @@ function runFoundationCore<T extends FoundationConfig>(
 }
 
 /**
- * Run the colour-scheme and time-zone phases, starting each preference service
- * and queueing its disposal.
+ * Run the colour-scheme, time-zone and format-preference phases, starting each
+ * preference service, queueing its disposal and providing the ones components
+ * format with.
  */
 function startPreferences<T extends FoundationConfig>(
     options: FoundationWebAppOptions<T>,
+    app: App,
     platform: ResolvedPlatform,
     storage: KeyValueStorage,
     sinks: BootSinks,
     teardowns: TeardownStack,
-): Pick<AppFoundation<T>, 'colorScheme' | 'timeZone'> {
+): Pick<AppFoundation<T>, 'colorScheme' | 'timeZone' | 'formatPreferences'> {
     recordPhase('color-scheme');
 
     const colorScheme = resolveColorScheme(storage, platform, options, sinks.onColorSchemeError);
@@ -852,7 +886,20 @@ function startPreferences<T extends FoundationConfig>(
         timeZone.dispose();
     });
 
-    return { colorScheme, timeZone };
+    recordPhase('format-preferences');
+
+    const formatPreferences = wireFormatPreferences({
+        storage,
+        ...(options.formatPreferences?.storageKey === undefined
+            ? {}
+            : { storageKey: options.formatPreferences.storageKey }),
+        onError: sinks.onFormatPreferencesError,
+    });
+
+    app.provide(TIME_ZONE_SERVICE, timeZone);
+    app.provide(FORMAT_PREFERENCES_SERVICE, formatPreferences);
+
+    return { colorScheme, timeZone, formatPreferences };
 }
 
 /**
@@ -921,7 +968,7 @@ async function bootModuleLayer<T extends FoundationConfig>(
     const datetimeFormats = options.i18n?.formats?.datetime;
 
     if (datetimeFormats !== undefined) {
-        teardowns.push(bindTimeZoneFormats(i18n.global, datetimeFormats, foundation.timeZone));
+        teardowns.push(bindDateTimeFormats(i18n.global, datetimeFormats, foundation));
     }
 
     app.use(i18n);
@@ -1088,6 +1135,7 @@ function buildServices<T extends FoundationConfig>(
         storage,
         colorScheme,
         timeZone,
+        formatPreferences,
         cookieSupport,
         toastService,
         confirmService,
@@ -1108,6 +1156,7 @@ function buildServices<T extends FoundationConfig>(
         localeSwitcher: moduleLayer.switcher,
         colorScheme,
         timeZone,
+        formatPreferences,
         cookieSupport,
         realtime: integration.realtime,
     };
