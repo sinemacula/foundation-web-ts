@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/sinemacula/foundation-web-ts/compare/v0.6.0...v0.7.0) (2026-12-01)
+
+
+### Features
+
+* **i18n:** apply the clock preference to named formats and add numeric dates ([#183](https://github.com/sinemacula/foundation-web-ts/issues/183)) ([f165e5e](https://github.com/sinemacula/foundation-web-ts/commit/f165e5e2c810b82b5d4b4b9fd0901637021b7ad5))
+
 ## [0.6.0](https://github.com/sinemacula/foundation-web-ts/compare/v0.5.0...v0.6.0) (2026-11-30)
 
 
