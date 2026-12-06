@@ -77,7 +77,7 @@ export function useErrorBoundary(options: ErrorBoundaryOptions = {}): ErrorBound
             return false;
         }
 
-        if (failure.value !== null || !breaksPage(info) || !isShown(instance === null ? null : instance.$)) {
+        if (failure.value !== null || !breaksPage(info) || instance === null || !isShown(instance.$)) {
             return undefined;
         }
 
@@ -118,8 +118,7 @@ export function useErrorBoundary(options: ErrorBoundaryOptions = {}): ErrorBound
 
 /**
  * Whether the component that threw is still shown: neither it nor an ancestor
- * has started unmounting or been deactivated. A functional component has no
- * instance and renders only inside a shown parent.
+ * has started unmounting or been deactivated.
  */
 function isShown(instance: ComponentInternalInstance | null): boolean {
     return instance === null || (isLive(instance) && isShown(instance.parent));

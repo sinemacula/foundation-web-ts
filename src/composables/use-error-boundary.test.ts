@@ -316,10 +316,13 @@ describe('useErrorBoundary', () => {
         expect(boundary.failure.value?.error).toBe(setupFailure);
     });
 
-    it('replaces a page whose functional component throws', async () => {
-        const { boundary } = await mountBoundary('/functional');
+    it('passes on a functional component error, which names no component to check, keeping the page', async () => {
+        const { host, boundary, report, errorHandler } = await mountBoundary('/functional');
 
-        expect(boundary.failure.value?.error).toBe(functionalFailure);
+        expect(boundary.failure.value).toBeNull();
+        expect(report).not.toHaveBeenCalled();
+        expect(errorHandler).toHaveBeenCalledExactlyOnceWith(functionalFailure, null, 'render function');
+        expect(host.textContent).toBe('');
     });
 
     it('stops a navigation error the router already reported without replacing the page', async () => {

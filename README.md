@@ -343,8 +343,9 @@ const { failure } = useErrorBoundary();
   route) or `reset()` remounts the page. Aborted, cancelled and duplicate navigations keep it. Later errors, the
   fallback's own included, go to the application's error handling, so they are never recaptured.
 - Errors while a page unmounts, and late failures from a page already left, are reported but never replace the next
-  page, nor do vnode, transition and ref callbacks, which can run for a page being left. A navigation error that
-  reaches a page, such as through an awaited `push()`, is already reported and never replaces it.
+  page, nor do vnode, transition and ref callbacks, which can run for a page being left. A functional component names no
+  component to check, so its render error is reported but keeps the page, which renders without it. A navigation error
+  that reaches a page, such as through an awaited `push()`, is already reported and never replaces it.
 - A first navigation that fails with an error leaves no page, so it shows through the same `failure`, and `start()`
   mounts so the shell renders. A guard that aborts the first navigation still rejects `start()`.
 - Reporting never breaks the fallback: a failure the reporter or reference generator rejects shows with a null
