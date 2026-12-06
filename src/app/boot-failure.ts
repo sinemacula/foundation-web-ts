@@ -9,23 +9,6 @@
 
 import type { ErrorReporter } from '@sinemacula/foundation/reporting/error-reporter';
 
-// Crockford base32: no I, L, O or U, so a reference reads unambiguously aloud.
-const REFERENCE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-const REFERENCE_GROUP_LENGTH = 4;
-const REFERENCE_GROUPS = 2;
-
-/**
- * Generate a random reference of the form `XXXX-XXXX`.
- */
-export function createBootFailureReference(): string {
-    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(REFERENCE_GROUP_LENGTH * REFERENCE_GROUPS));
-    const characters = Array.from(bytes, byte => REFERENCE_ALPHABET[byte % REFERENCE_ALPHABET.length]).join('');
-
-    return Array.from({ length: REFERENCE_GROUPS }, (_, group) =>
-        characters.slice(group * REFERENCE_GROUP_LENGTH, (group + 1) * REFERENCE_GROUP_LENGTH),
-    ).join('-');
-}
-
 /**
  * Reports a failed boot to the reporter wired before the failure, if any.
  */

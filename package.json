@@ -56,6 +56,14 @@
             "types": "./dist/composables/use-numeric-date.d.ts",
             "import": "./dist/composables/use-numeric-date.js"
         },
+        "./composables/use-error-boundary": {
+            "types": "./dist/composables/use-error-boundary.d.ts",
+            "import": "./dist/composables/use-error-boundary.js"
+        },
+        "./composables/use-navigation-error": {
+            "types": "./dist/composables/use-navigation-error.d.ts",
+            "import": "./dist/composables/use-navigation-error.js"
+        },
         "./config/web-environment": {
             "types": "./dist/config/web-environment.d.ts",
             "import": "./dist/config/web-environment.js"
@@ -87,6 +95,10 @@
         "./query/use-resource": {
             "types": "./dist/query/use-resource.d.ts",
             "import": "./dist/query/use-resource.js"
+        },
+        "./reporting/error-reference": {
+            "types": "./dist/reporting/error-reference.d.ts",
+            "import": "./dist/reporting/error-reference.js"
         },
         "./router/navigation-progress": {
             "types": "./dist/router/navigation-progress.d.ts",

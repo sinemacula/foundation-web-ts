@@ -7,13 +7,16 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent } from 'vue';
-import type { RouteRecordRaw, Router, RouterHistory } from 'vue-router';
+import type { RouteLocationNormalized, RouteRecordRaw, Router, RouterHistory } from 'vue-router';
 import { createMemoryHistory, createRouter, createWebHashHistory, createWebHistory } from 'vue-router';
 
-import type { ErrorReporter } from '@sinemacula/foundation/reporting/error-reporter';
 import { MemoryStorage } from '@sinemacula/foundation/storage/memory-storage';
-import { installChunkErrorRecovery, isChunkLoadError, tabRecoveryStorage } from './chunk-error-recovery';
-import { createNavigationProgress } from './navigation-progress';
+import {
+    type ChunkErrorRecoveryOptions,
+    createChunkErrorRecovery,
+    isChunkLoadError,
+    tabRecoveryStorage,
+} from './chunk-error-recovery';
 
 const EmptyComponent = defineComponent({ render: () => null });
 
@@ -32,19 +35,28 @@ function buildRouter(brokenLoader: () => Promise<never>): Router {
     return createRouter({ history: createMemoryHistory(), routes });
 }
 
-/** Build an error reporter whose methods are spies. */
-function fakeReporter(): ErrorReporter {
-    return { captureError: vi.fn(), captureMessage: vi.fn(), setUser: vi.fn() };
+/** Recover every router error, recording the ones recovery declines with their target path. */
+function recoverErrors(options: ChunkErrorRecoveryOptions): [unknown, string][] {
+    const recover = createChunkErrorRecovery(options);
+    const declined: [unknown, string][] = [];
+
+    options.router.onError((error: unknown, to: RouteLocationNormalized) => {
+        if (!recover(error, to.fullPath)) {
+            declined.push([error, to.fullPath]);
+        }
+    });
+
+    return declined;
 }
 
 /** Navigate to `/broken`, swallowing the router's own rejection. */
 async function navigateToBroken(router: Router): Promise<void> {
     await router.push('/broken').catch(() => {
-        // The push rejects too; only the onError handler is under test.
+        // The push rejects too; only the error handler is under test.
     });
 }
 
-describe('installChunkErrorRecovery', () => {
+describe('createChunkErrorRecovery', () => {
     afterEach(() => {
         vi.unstubAllGlobals();
     });
@@ -54,31 +66,28 @@ describe('installChunkErrorRecovery', () => {
         const storage = new MemoryStorage();
         const reload = vi.fn();
 
-        installChunkErrorRecovery({ router, storage, reload, clock: () => 1_000, windowMs: 60_000 });
+        const declined = recoverErrors({ router, storage, reload, clock: () => 1_000, windowMs: 60_000 });
         await navigateToBroken(router);
 
         expect(reload).toHaveBeenCalledWith('/broken');
         expect(storage.get('chunk-recovery.reloaded-at')).toBe('1000');
+        expect(declined).toStrictEqual([]);
     });
 
-    it('does not reload and reports when the same path fails again inside the window', async () => {
+    it('declines without reloading when the same path fails again inside the window', async () => {
         const router = buildRouter(() => Promise.reject(chunkImportError()));
         const storage = new MemoryStorage();
         const reload = vi.fn();
-        const reporter = fakeReporter();
         let now = 1_000;
 
-        installChunkErrorRecovery({ router, storage, reporter, reload, clock: () => now, windowMs: 60_000 });
+        const declined = recoverErrors({ router, storage, reload, clock: () => now, windowMs: 60_000 });
         await navigateToBroken(router);
 
         now += 30_000;
         await navigateToBroken(router);
 
         expect(reload).toHaveBeenCalledTimes(1);
-        expect(reporter.captureError).toHaveBeenCalledWith(expect.any(TypeError), {
-            source: 'router',
-            path: '/broken',
-        });
+        expect(declined).toStrictEqual([[expect.any(TypeError), '/broken']]);
     });
 
     it('reloads again once the recovery window has elapsed', async () => {
@@ -87,7 +96,7 @@ describe('installChunkErrorRecovery', () => {
         const reload = vi.fn();
         let now = 1_000;
 
-        installChunkErrorRecovery({ router, storage, reload, clock: () => now, windowMs: 60_000 });
+        recoverErrors({ router, storage, reload, clock: () => now, windowMs: 60_000 });
         await navigateToBroken(router);
 
         now += 60_000;
@@ -97,63 +106,34 @@ describe('installChunkErrorRecovery', () => {
         expect(storage.get('chunk-recovery.reloaded-at')).toBe('61000');
     });
 
-    it('reports without reloading when the router error is not a chunk-load failure', async () => {
-        const router = buildRouter(() => Promise.reject(new Error('exploded while parsing props')));
+    it('declines without reloading when the router error is not a chunk-load failure', async () => {
+        const failure = new Error('exploded while parsing props');
+        const router = buildRouter(() => Promise.reject(failure));
         const storage = new MemoryStorage();
         const reload = vi.fn();
-        const reporter = fakeReporter();
 
-        installChunkErrorRecovery({ router, storage, reporter, reload, clock: () => 1_000 });
+        const declined = recoverErrors({ router, storage, reload, clock: () => 1_000 });
         await navigateToBroken(router);
 
         expect(reload).not.toHaveBeenCalled();
-        expect(reporter.captureError).toHaveBeenCalledWith(expect.any(Error), { source: 'router', path: '/broken' });
-    });
-
-    it('does not throw or log when no reporter is present for a non-chunk error', async () => {
-        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        const router = buildRouter(() => Promise.reject(new Error('exploded while parsing props')));
-        const storage = new MemoryStorage();
-        const reload = vi.fn();
-
-        installChunkErrorRecovery({ router, storage, reload, clock: () => 1_000 });
-        await navigateToBroken(router);
-
-        expect(reload).not.toHaveBeenCalled();
-        expect(consoleError).not.toHaveBeenCalled();
-        consoleError.mockRestore();
-    });
-
-    it('does not throw when no reporter is present for a chunk error inside the recovery window', async () => {
-        const router = buildRouter(() => Promise.reject(chunkImportError()));
-        const storage = new MemoryStorage();
-        const reload = vi.fn();
-        let now = 1_000;
-
-        installChunkErrorRecovery({ router, storage, reload, clock: () => now, windowMs: 60_000 });
-        await navigateToBroken(router);
-
-        now += 1_000;
-        await navigateToBroken(router);
-
-        expect(reload).toHaveBeenCalledTimes(1);
+        expect(storage.get('chunk-recovery.reloaded-at')).toBeNull();
+        expect(declined).toStrictEqual([[failure, '/broken']]);
     });
 
     it('uses the default window of sixty seconds when none is provided', async () => {
         const router = buildRouter(() => Promise.reject(chunkImportError()));
         const storage = new MemoryStorage();
         const reload = vi.fn();
-        const reporter = fakeReporter();
         let now = 0;
 
-        installChunkErrorRecovery({ router, storage, reporter, reload, clock: () => now });
+        const declined = recoverErrors({ router, storage, reload, clock: () => now });
         await navigateToBroken(router);
 
         now += 59_999;
         await navigateToBroken(router);
 
         expect(reload).toHaveBeenCalledTimes(1);
-        expect(reporter.captureError).toHaveBeenCalledTimes(1);
+        expect(declined).toHaveLength(1);
 
         now += 1;
         await navigateToBroken(router);
@@ -170,7 +150,7 @@ describe('installChunkErrorRecovery', () => {
             const storage = new MemoryStorage();
             const reload = vi.fn();
 
-            installChunkErrorRecovery({ router, storage, reload });
+            recoverErrors({ router, storage, reload });
             await navigateToBroken(router);
 
             expect(storage.get('chunk-recovery.reloaded-at')).toBe('5000');
@@ -179,59 +159,14 @@ describe('installChunkErrorRecovery', () => {
         }
     });
 
-    it('returns a teardown that removes the error handler', async () => {
-        const router = buildRouter(() => Promise.reject(chunkImportError()));
-        const storage = new MemoryStorage();
-        const reload = vi.fn();
-        const reporter = fakeReporter();
-
-        const teardown = installChunkErrorRecovery({ router, storage, reporter, reload, clock: () => 1_000 });
-        teardown();
-
-        await navigateToBroken(router);
-
-        expect(reload).not.toHaveBeenCalled();
-        expect(reporter.captureError).not.toHaveBeenCalled();
-        expect(storage.get('chunk-recovery.reloaded-at')).toBeNull();
-    });
-
-    it('stops recovering after teardown while earlier recoveries stand', async () => {
-        const router = buildRouter(() => Promise.reject(chunkImportError()));
-        const storage = new MemoryStorage();
-        const reload = vi.fn();
-        let now = 1_000;
-
-        const teardown = installChunkErrorRecovery({ router, storage, reload, clock: () => now, windowMs: 60_000 });
-        await navigateToBroken(router);
-
-        expect(reload).toHaveBeenCalledTimes(1);
-
-        teardown();
-        now += 60_000;
-        await navigateToBroken(router);
-
-        expect(reload).toHaveBeenCalledTimes(1);
-        expect(storage.get('chunk-recovery.reloaded-at')).toBe('1000');
-    });
-
     it('gives each tab its own reload, keyed to the tab storage', async () => {
         const firstTab = buildRouter(() => Promise.reject(chunkImportError()));
         const secondTab = buildRouter(() => Promise.reject(chunkImportError()));
         const firstReload = vi.fn();
         const secondReload = vi.fn();
 
-        installChunkErrorRecovery({
-            router: firstTab,
-            storage: new MemoryStorage(),
-            reload: firstReload,
-            clock: () => 1_000,
-        });
-        installChunkErrorRecovery({
-            router: secondTab,
-            storage: new MemoryStorage(),
-            reload: secondReload,
-            clock: () => 2_000,
-        });
+        recoverErrors({ router: firstTab, storage: new MemoryStorage(), reload: firstReload, clock: () => 1_000 });
+        recoverErrors({ router: secondTab, storage: new MemoryStorage(), reload: secondReload, clock: () => 2_000 });
 
         await navigateToBroken(firstTab);
         await navigateToBroken(secondTab);
@@ -250,16 +185,15 @@ describe('installChunkErrorRecovery', () => {
             ],
         });
         const reload = vi.fn();
-        const reporter = fakeReporter();
 
-        installChunkErrorRecovery({ router, storage: new MemoryStorage(), reporter, reload, clock: () => 1_000 });
+        const declined = recoverErrors({ router, storage: new MemoryStorage(), reload, clock: () => 1_000 });
 
         await router.push('/broken?page=1').catch(() => undefined);
         await router.push('/broken?page=2').catch(() => undefined);
         await router.push('/other').catch(() => undefined);
 
         expect(reload).toHaveBeenCalledTimes(1);
-        expect(reporter.captureError).toHaveBeenCalledTimes(2);
+        expect(declined.map(([, path]) => path)).toStrictEqual(['/broken?page=2', '/other']);
     });
 
     it.each([
@@ -271,103 +205,87 @@ describe('installChunkErrorRecovery', () => {
         const reload = vi.fn();
 
         storage.set('chunk-recovery.reloaded-at', stamp);
-        installChunkErrorRecovery({ router, storage, reload, clock: () => 1_000 });
+        recoverErrors({ router, storage, reload, clock: () => 1_000 });
         await navigateToBroken(router);
 
         expect(reload).toHaveBeenCalledTimes(1);
     });
 
-    it('reports instead of reloading when there is no tab storage', async () => {
+    it('declines instead of reloading when there is no tab storage', async () => {
         const router = buildRouter(() => Promise.reject(chunkImportError()));
         const reload = vi.fn();
-        const reporter = fakeReporter();
 
-        installChunkErrorRecovery({ router, storage: null, reporter, reload, clock: () => 1_000 });
+        const declined = recoverErrors({ router, storage: null, reload, clock: () => 1_000 });
         await navigateToBroken(router);
 
         expect(reload).not.toHaveBeenCalled();
-        expect(reporter.captureError).toHaveBeenCalledWith(expect.any(TypeError), {
-            source: 'router',
-            path: '/broken',
-        });
+        expect(declined).toStrictEqual([[expect.any(TypeError), '/broken']]);
     });
 
-    it('reports instead of reloading when the stamp cannot be stored', async () => {
+    it('declines instead of reloading when the stamp cannot be stored', async () => {
         const router = buildRouter(() => Promise.reject(chunkImportError()));
         const reload = vi.fn();
-        const reporter = fakeReporter();
         const storage = { get: () => null, set: () => undefined, remove: () => undefined };
 
-        installChunkErrorRecovery({ router, storage, reporter, reload, clock: () => 1_000 });
+        const declined = recoverErrors({ router, storage, reload, clock: () => 1_000 });
         await navigateToBroken(router);
 
         expect(reload).not.toHaveBeenCalled();
-        expect(reporter.captureError).toHaveBeenCalledTimes(1);
+        expect(declined).toHaveLength(1);
     });
 
-    it('rejects the navigation with the original chunk error when no reporter is present', async () => {
-        const failure = chunkImportError();
-        const router = buildRouter(() => Promise.reject(failure));
+    it('returns exactly false for an error it declines, never throwing', () => {
+        const recover = createChunkErrorRecovery({
+            router: buildRouter(() => Promise.reject(chunkImportError())),
+            storage: {
+                get: () => {
+                    throw new Error('storage down');
+                },
+                set: () => undefined,
+                remove: () => undefined,
+            },
+            reload: vi.fn(),
+        });
 
-        installChunkErrorRecovery({ router, storage: new MemoryStorage(), reload: vi.fn(), clock: () => 1_000 });
+        expect(recover(chunkImportError(), '/broken')).toBe(false);
+        expect(recover(new Error('unrelated'), '/broken')).toBe(false);
+    });
+
+    it('declines when the storage throws', async () => {
+        const router = buildRouter(() => Promise.reject(chunkImportError()));
+        const reload = vi.fn();
+        const storage = {
+            get: () => {
+                throw new Error('storage down');
+            },
+            set: () => undefined,
+            remove: () => undefined,
+        };
+
+        const declined = recoverErrors({ router, storage, reload, clock: () => 1_000 });
         await navigateToBroken(router);
 
-        await expect(router.push('/broken')).rejects.toBe(failure);
+        expect(reload).not.toHaveBeenCalled();
+        expect(declined).toHaveLength(1);
     });
 
-    it('rejects the navigation with the original error when no reporter is present for a non-chunk error', async () => {
-        const failure = new Error('exploded while parsing props');
-        const router = buildRouter(() => Promise.reject(failure));
-
-        installChunkErrorRecovery({ router, storage: new MemoryStorage(), reload: vi.fn() });
-
-        await expect(router.push('/broken')).rejects.toBe(failure);
-    });
-
-    it('contains a failing recovery so later error listeners still run', async () => {
+    it('declines when the reload throws, leaving the stamp recorded', async () => {
         const failure = chunkImportError();
         const router = buildRouter(() => Promise.reject(failure));
-        const reporter = fakeReporter();
-        const later = vi.fn();
+        const storage = new MemoryStorage();
 
-        installChunkErrorRecovery({
+        const declined = recoverErrors({
             router,
-            storage: new MemoryStorage(),
-            reporter,
+            storage,
             reload: () => {
                 throw new Error('navigation blocked');
             },
             clock: () => 1_000,
         });
-        router.onError(later);
 
         await expect(router.push('/broken')).rejects.toBe(failure);
-        expect(reporter.captureError).toHaveBeenCalledWith(failure, { source: 'router', path: '/broken' });
-        expect(later).toHaveBeenCalledWith(failure, expect.anything(), expect.anything());
-    });
-
-    it('falls back to the console when the reporter throws, leaving navigation progress settled', async () => {
-        const failure = new Error('exploded while parsing props');
-        const router = buildRouter(() => Promise.reject(failure));
-        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        const reporter: ErrorReporter = {
-            captureError: () => {
-                throw new Error('reporter down');
-            },
-            captureMessage: vi.fn(),
-            setUser: vi.fn(),
-        };
-
-        installChunkErrorRecovery({ router, storage: new MemoryStorage(), reporter });
-
-        const progress = createNavigationProgress(router);
-
-        await expect(router.push('/broken')).rejects.toBe(failure);
-        expect(consoleError).toHaveBeenCalledWith(failure);
-        expect(progress.isNavigating.value).toBe(false);
-
-        progress.stop();
-        consoleError.mockRestore();
+        expect(declined).toStrictEqual([[failure, '/broken']]);
+        expect(storage.get('chunk-recovery.reloaded-at')).toBe('1000');
     });
 
     describe('default reload', () => {
@@ -401,7 +319,7 @@ describe('installChunkErrorRecovery', () => {
             const router = routerOver(createWebHistory('/app/'));
             const calls = stubLocation('https://app.test/app/');
 
-            installChunkErrorRecovery({ router, storage: new MemoryStorage(), clock: () => 1_000 });
+            recoverErrors({ router, storage: new MemoryStorage(), clock: () => 1_000 });
             await navigateToBroken(router);
 
             expect(calls).toStrictEqual(['assign https://app.test/app/broken']);
@@ -411,7 +329,7 @@ describe('installChunkErrorRecovery', () => {
             const router = routerOver(createWebHashHistory('/console/'));
             const calls = stubLocation('https://app.test/console/#/');
 
-            installChunkErrorRecovery({ router, storage: new MemoryStorage(), clock: () => 1_000 });
+            recoverErrors({ router, storage: new MemoryStorage(), clock: () => 1_000 });
             await navigateToBroken(router);
 
             expect(calls).toStrictEqual(['assign https://app.test/console/#/broken', 'reload']);
@@ -421,7 +339,7 @@ describe('installChunkErrorRecovery', () => {
             const router = routerOver(createWebHistory('/app/'));
             const calls = stubLocation('https://app.test/app/broken');
 
-            installChunkErrorRecovery({ router, storage: new MemoryStorage(), clock: () => 1_000 });
+            recoverErrors({ router, storage: new MemoryStorage(), clock: () => 1_000 });
             await navigateToBroken(router);
 
             expect(calls).toStrictEqual(['assign https://app.test/app/broken']);
@@ -434,7 +352,7 @@ describe('installChunkErrorRecovery', () => {
             const router = routerOver(createWebHistory('/app/'));
             const calls = stubLocation(current);
 
-            installChunkErrorRecovery({ router, storage: new MemoryStorage(), clock: () => 1_000 });
+            recoverErrors({ router, storage: new MemoryStorage(), clock: () => 1_000 });
             await router.push('/broken#section').catch(() => undefined);
 
             expect(calls).toStrictEqual(['assign https://app.test/app/broken#section']);

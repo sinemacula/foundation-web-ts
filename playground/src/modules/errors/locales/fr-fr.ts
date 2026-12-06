@@ -22,6 +22,11 @@ const messages: LocaleMessages = {
         title: "Une erreur s'est produite",
         message: "Une erreur inattendue s'est produite. Recharger la page résout généralement le problème.",
         action: 'Recharger',
+        reference: 'Référence',
+    },
+    navigation: {
+        message: "Impossible d'ouvrir cette page.",
+        referenced: "Impossible d'ouvrir cette page. Référence : {reference}",
     },
 };
 

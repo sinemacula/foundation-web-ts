@@ -9,7 +9,7 @@ import type { Pinia } from 'pinia';
 import { createPinia } from 'pinia';
 import type { App, Component } from 'vue';
 import { createApp } from 'vue';
-import type { Router, RouterHistory } from 'vue-router';
+import type { NavigationFailure, Router, RouterHistory } from 'vue-router';
 import { createWebHistory } from 'vue-router';
 
 import type { AnalyticsTracker } from '@sinemacula/foundation/analytics/analytics-tracker';
@@ -46,7 +46,8 @@ import { ToastService } from '../notifications/toast-service';
 import type { RealtimeConnection } from '@sinemacula/foundation/realtime/realtime-connection';
 import type { ErrorReporter } from '@sinemacula/foundation/reporting/error-reporter';
 import { installGlobalErrorHandling } from '../reporting/install-global-error-handling';
-import { tabRecoveryStorage } from '../router/chunk-error-recovery';
+import { type ChunkErrorRecovery, tabRecoveryStorage } from '../router/chunk-error-recovery';
+import { installNavigationErrorHandling, type NavigationErrorHandling } from '../router/navigation-errors';
 import { preloadInitialRoute } from '../router/initial-route-preload';
 import { BrowserStorage } from '../storage/browser-storage';
 import type { KeyValueStorage } from '@sinemacula/foundation/storage/key-value-storage';
@@ -56,7 +57,10 @@ import type { ColorSchemeService } from '@sinemacula/foundation/theme/color-sche
 import type { FormatPreferencesService } from '@sinemacula/foundation/i18n/format-preferences-service';
 import type { TimeZoneService } from '@sinemacula/foundation/i18n/time-zone-service';
 import type { UpdateMonitor } from '../updates/update-monitor';
-import { BootFailureReporter, createBootFailureReference } from './boot-failure';
+import { BootFailureReporter } from './boot-failure';
+import { createErrorReference } from '../reporting/error-reference';
+import { createIncidentReport } from '../reporting/incident-report';
+import { ERROR_INCIDENTS } from '../composables/error-incidents';
 import { installRealtime, reporting } from './services';
 import { bootFoundationCore } from '@sinemacula/foundation/app/boot-foundation-core';
 import type { FoundationConfig } from '@sinemacula/foundation/app/foundation-config';
@@ -100,7 +104,7 @@ const BOOT_PHASES = [
     'stores',
     'locale',
     'router',
-    'chunk-recovery',
+    'navigation-errors',
     'error-handling',
     'realtime',
     'boot-modules',
@@ -275,7 +279,7 @@ export interface FoundationWebObservabilityOptions<T extends FoundationConfig> {
     /** Logger factory; wins over the environment default. */
     readonly logger?: (settings: DeepReadonly<T>) => Logger;
 
-    /** Generates the reference a boot failure is reported under. Default a random `XXXX-XXXX`. */
+    /** Generates the reference a boot, page or navigation failure is reported under. Default a random `XXXX-XXXX`. */
     readonly reference?: () => string;
 }
 
@@ -482,12 +486,15 @@ export interface FoundationWebApp<T extends FoundationConfig> {
     };
 
     /**
-     * Mount once the router is ready, so initial navigation resolves before any
-     * component renders. A handle starts at most once.
+     * Mount once the first navigation settles, so it resolves before any
+     * component renders. A first navigation that fails with an error still
+     * mounts, with the failure shown through the error boundary. A handle
+     * starts at most once.
      *
      * @param selector - the mount target; default '#app'
      * @throws {FoundationWebAppError} when the handle was already started, or is
      * disposed before it mounts
+     * @throws {NavigationFailure} when a guard aborts the first navigation
      */
     start(selector?: string | Element): Promise<void>;
 
@@ -586,6 +593,9 @@ interface AppIntegration {
 
     /** The installed realtime connection, or null when none. */
     readonly realtime: RealtimeConnection | null;
+
+    /** Settles once the first navigation shows a page or fails, or resolves the failure that aborted it. */
+    readonly firstNavigation: Promise<NavigationFailure | null>;
 }
 
 /**
@@ -628,7 +638,7 @@ export async function createFoundationWebApp<T extends FoundationConfig>(
     const runtimeUrl = options.config.runtimeUrl ?? RUNTIME_ENVIRONMENT_URL;
     const teardowns = new TeardownStack();
 
-    const bootFailures = new BootFailureReporter(options.observability?.reference ?? createBootFailureReference);
+    const bootFailures = new BootFailureReporter(options.observability?.reference ?? createErrorReference);
     const transportHints = new LateHintSink();
 
     try {
@@ -998,10 +1008,11 @@ async function wireAppIntegration<T extends FoundationConfig>(
 
     const router = resolveRouter(options, platform, foundation, moduleLayer, teardowns);
 
-    recordPhase('chunk-recovery');
+    recordPhase('navigation-errors');
 
     // Must precede app.use(router), which starts the first navigation.
-    startChunkRecovery(options, platform, router, observability, teardowns);
+    const navigation = startNavigationErrors(options, platform, router, foundation, teardowns);
+
     app.use(router);
 
     recordPhase('error-handling');
@@ -1012,6 +1023,7 @@ async function wireAppIntegration<T extends FoundationConfig>(
             reporter: observability.reporter,
             trail: observability.trail,
             targetWindow: platform.targetWindow,
+            isHandled: navigation.isHandled,
         }),
     );
     teardowns.push(resolvePageTracking(router, observability));
@@ -1038,30 +1050,45 @@ async function wireAppIntegration<T extends FoundationConfig>(
         teardowns,
     );
 
-    return { router, realtime };
+    return { router, realtime, firstNavigation: navigation.firstNavigation };
 }
 
 /**
- * Install chunk-load recovery on the router, unless it is disabled.
+ * Handle the router's navigation errors, recovering chunk-load failures unless
+ * recovery is disabled, and provide incident reporting to components.
  */
-function startChunkRecovery<T extends FoundationConfig>(
+function startNavigationErrors<T extends FoundationConfig>(
     options: FoundationWebAppOptions<T>,
     platform: ResolvedPlatform,
     router: Router,
-    observability: WiredObservability,
+    foundation: AppFoundation<T>,
     teardowns: TeardownStack,
-): void {
-    const teardown = resolveChunkRecovery(
-        router,
-        tabRecoveryStorage(platform.targetWindow),
+): NavigationErrorHandling {
+    const { observability } = foundation;
+    const report = createIncidentReport(
         observability.reporter,
-        platform.clock,
-        options.monitors?.chunkRecovery,
+        options.observability?.reference ?? createErrorReference,
+        observability.trail,
     );
+    const navigation = installNavigationErrorHandling({
+        router,
+        report,
+        recover: resolveChunkRecovery(
+            router,
+            tabRecoveryStorage(platform.targetWindow),
+            platform.clock,
+            options.monitors?.chunkRecovery,
+        ),
+    });
 
-    if (teardown !== null) {
-        teardowns.push(teardown);
-    }
+    teardowns.push(navigation.teardown);
+    foundation.app.provide(ERROR_INCIDENTS, {
+        report,
+        navigation: navigation.errors,
+        isHandled: navigation.isHandled,
+    });
+
+    return navigation;
 }
 
 /**
@@ -1174,7 +1201,7 @@ function assembleApp<T extends FoundationConfig>(
 ): FoundationWebApp<T> {
     const { app, pinia, settings } = foundation;
     const { i18n } = moduleLayer;
-    const { router } = integration;
+    const { router, firstNavigation } = integration;
 
     const disposal = new AbortController();
 
@@ -1199,10 +1226,14 @@ function assembleApp<T extends FoundationConfig>(
 
             started = true;
 
-            await Promise.race([router.isReady(), whenAborted(disposal.signal)]);
+            const aborted = await Promise.race([firstNavigation, whenAborted(disposal.signal)]);
 
             if (disposal.signal.aborted) {
                 throw new FoundationWebAppError(DISPOSED_MESSAGE);
+            }
+
+            if (aborted instanceof Error) {
+                throw aborted;
             }
 
             teardowns.push(() => {
@@ -1490,19 +1521,17 @@ function resolveRealtime<T extends FoundationConfig>(
 }
 
 /**
- * Wire chunk-load-failure recovery onto the router.
+ * Create the chunk-load-failure recovery, unless it is disabled.
  */
 function resolveChunkRecovery(
     router: Router,
     storage: KeyValueStorage | null,
-    reporter: ErrorReporter,
     clock: () => number,
     tuning: FoundationWebChunkRecoveryOptions | undefined,
-): (() => void) | null {
+): ChunkErrorRecovery | null {
     return wireChunkRecovery({
         router,
         storage,
-        reporter,
         clock,
         ...(tuning?.enabled === undefined ? {} : { enabled: tuning.enabled }),
         ...(tuning?.reload === undefined ? {} : { reload: tuning.reload }),

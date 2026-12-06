@@ -5,54 +5,25 @@
  * @copyright   2026 Sine Macula Limited
  */
 
-import type { Router } from 'vue-router';
-
-import type { ErrorReporter } from '@sinemacula/foundation/reporting/error-reporter';
-import { installChunkErrorRecovery } from '../router/chunk-error-recovery';
-import type { KeyValueStorage } from '@sinemacula/foundation/storage/key-value-storage';
+import {
+    type ChunkErrorRecovery,
+    type ChunkErrorRecoveryOptions,
+    createChunkErrorRecovery,
+} from '../router/chunk-error-recovery';
 
 /**
  * Options for {@link wireChunkRecovery}.
  */
-export interface WireChunkRecoveryOptions {
-    /** The router whose navigation errors are inspected and recovered. */
-    readonly router: Router;
-
-    /** Per-tab storage recording the last recovery reload; null disables reloading. */
-    readonly storage: KeyValueStorage | null;
-
-    /** Receives non-chunk router errors, and chunk errors a reload did not cure. */
-    readonly reporter: ErrorReporter;
-
+export interface WireChunkRecoveryOptions extends ChunkErrorRecoveryOptions {
     /** Whether recovery is installed at all. Default true. */
     readonly enabled?: boolean;
-
-    /** Performs the recovery reload; defaults to a full document navigation. */
-    readonly reload?: (path: string) => void;
-
-    /** Resolves the current time; defaults to `Date.now`. */
-    readonly clock?: () => number;
-
-    /** The reload-loop guard window in milliseconds. */
-    readonly windowMs?: number;
 }
 
 /**
- * Wire chunk-load-failure recovery onto the router.
+ * Create the chunk-load-failure recovery for the router's navigation errors.
  *
- * @returns the teardown removing the error handler, or null when disabled
+ * @returns the recovery, or null when disabled
  */
-export function wireChunkRecovery(options: WireChunkRecoveryOptions): (() => void) | null {
-    if (!(options.enabled ?? true)) {
-        return null;
-    }
-
-    return installChunkErrorRecovery({
-        router: options.router,
-        storage: options.storage,
-        reporter: options.reporter,
-        ...(options.reload === undefined ? {} : { reload: options.reload }),
-        ...(options.clock === undefined ? {} : { clock: options.clock }),
-        ...(options.windowMs === undefined ? {} : { windowMs: options.windowMs }),
-    });
+export function wireChunkRecovery(options: WireChunkRecoveryOptions): ChunkErrorRecovery | null {
+    return (options.enabled ?? true) ? createChunkErrorRecovery(options) : null;
 }
