@@ -250,6 +250,16 @@ describe('installNavigationErrorHandling', () => {
         expect(handling.errors.latest.value?.reference).toBe('REF-2');
     });
 
+    it('reports a thrown null without remembering it', async () => {
+        const router = buildRouter(null);
+        const { handling, report } = install(router);
+
+        await router.push('/broken').catch(() => undefined);
+
+        expect(report).toHaveBeenCalledWith(null, { source: 'router', path: '/broken' });
+        expect(handling.isHandled(null)).toBe(false);
+    });
+
     it('remembers a thrown function but not a thrown primitive', async () => {
         /** A function thrown as the error. */
         const thrownFunction = (): void => undefined;

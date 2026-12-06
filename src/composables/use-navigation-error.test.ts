@@ -44,7 +44,11 @@ function runInApp(provide: boolean): Outcome {
     );
 
     if (provide) {
-        app.provide(ERROR_INCIDENTS, { report: vi.fn(), navigation: { latest, initial: shallowRef(null), dismiss } });
+        app.provide(ERROR_INCIDENTS, {
+            report: vi.fn(),
+            navigation: { latest, initial: shallowRef(null), dismiss },
+            isHandled: () => false,
+        });
     }
 
     app.config.errorHandler = error => {

@@ -7,7 +7,7 @@
  */
 
 import type { ComponentInternalInstance, ComponentPublicInstance, ShallowRef } from 'vue';
-import { getCurrentInstance, onErrorCaptured, shallowRef, watch } from 'vue';
+import { onErrorCaptured, shallowRef, watch } from 'vue';
 import { type RouteLocationNormalizedLoaded, useRoute } from 'vue-router';
 
 import type { PageFailure } from '../router/navigation-errors';
@@ -40,9 +40,9 @@ export interface ErrorBoundary {
 /**
  * A component's effect scope, which Vue keeps off its public types.
  */
-interface ScopedInstance {
+interface ScopedInstance extends ComponentInternalInstance {
     /** The scope the component's effects run in. */
-    readonly scope?: EffectScopeState;
+    readonly scope: EffectScopeState;
 }
 
 /**
@@ -68,13 +68,16 @@ interface EffectScopeState {
  */
 export function useErrorBoundary(options: ErrorBoundaryOptions = {}): ErrorBoundary {
     const incidents = injectErrorIncidents('useErrorBoundary()');
-    const boundary = getCurrentInstance();
     const route = useRoute();
     const resetKey = options.resetKey ?? ((current: RouteLocationNormalizedLoaded): unknown => current.fullPath);
     const failure = shallowRef<PageFailure | null>(null);
 
     onErrorCaptured((error: unknown, instance: ComponentPublicInstance | null, info: string) => {
-        if (failure.value !== null || instance === null || !breaksPage(info) || !isShown(instance.$, boundary)) {
+        if (incidents.isHandled(error)) {
+            return false;
+        }
+
+        if (failure.value !== null || !breaksPage(info) || !isShown(instance === null ? null : instance.$)) {
             return undefined;
         }
 
@@ -115,22 +118,17 @@ export function useErrorBoundary(options: ErrorBoundaryOptions = {}): ErrorBound
 
 /**
  * Whether the component that threw is still shown: neither it nor an ancestor
- * inside the boundary has started unmounting or been deactivated.
+ * has started unmounting or been deactivated. A functional component has no
+ * instance and renders only inside a shown parent.
  */
-function isShown(instance: ComponentInternalInstance, boundary: ComponentInternalInstance | null): boolean {
-    for (let current: ComponentInternalInstance | null = instance; current !== boundary; current = current.parent) {
-        if (current === null || current.isUnmounted || current.isDeactivated || !isActive(current)) {
-            return false;
-        }
-    }
-
-    return true;
+function isShown(instance: ComponentInternalInstance | null): boolean {
+    return instance === null || (isLive(instance) && isShown(instance.parent));
 }
 
 /**
- * Whether the component's effect scope still runs; it stops as the component
- * starts unmounting, before the component is marked unmounted.
+ * Whether the component is neither deactivated nor unmounting; its effect scope
+ * stops as it starts unmounting, before it is marked unmounted.
  */
-function isActive(instance: ComponentInternalInstance): boolean {
-    return (instance as ScopedInstance).scope?.active !== false;
+function isLive(instance: ComponentInternalInstance): boolean {
+    return !instance.isUnmounted && !instance.isDeactivated && (instance as ScopedInstance).scope.active;
 }

@@ -20,6 +20,9 @@ export interface ErrorIncidents {
 
     /** The navigation errors to show. */
     readonly navigation: NavigationErrors;
+
+    /** Whether a navigation error was already handled, forgetting it once asked. */
+    readonly isHandled: (error: unknown) => boolean;
 }
 
 /** Provides the application's incident reporting to its components. */

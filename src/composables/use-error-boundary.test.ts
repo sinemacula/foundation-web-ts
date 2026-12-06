@@ -116,6 +116,29 @@ const lateTrigger = shallowRef(0);
 /** Lets the slow watcher's callback fail. */
 let releaseLate: () => void = () => undefined;
 
+/** A navigation error the router already reported, reaching a page through its watcher. */
+const handledFailure = new Error('guard threw');
+
+/** Triggers a page's watcher that rethrows a navigation error. */
+const handledTrigger = shallowRef(0);
+
+const RethrowsNavigationError = defineComponent({
+    setup: () => {
+        watch(handledTrigger, () => {
+            throw handledFailure;
+        });
+
+        return () => h('p', 'rethrows');
+    },
+});
+
+const functionalFailure = new Error('functional failed');
+
+/** A functional component, which Vue gives no public instance. */
+function FunctionalFails(): never {
+    throw functionalFailure;
+}
+
 const LateFails = defineComponent({
     setup: () => {
         watch(lateTrigger, async () => {
@@ -129,6 +152,10 @@ const LateFails = defineComponent({
         return () => h('p', 'late');
     },
 });
+
+const LateChild = defineComponent({ render: () => h('div', [h(LateFails)]) });
+
+const HostsFunctional = defineComponent({ render: () => h('div', [h(FunctionalFails)]) });
 
 /** Options for {@link mountBoundary}. */
 interface MountOptions {
@@ -170,6 +197,9 @@ interface Harness {
 
     /** The first navigation's failure. */
     readonly initial: ShallowRef<PageFailure | null>;
+
+    /** The navigation errors already reported. */
+    readonly handled: Set<unknown>;
 }
 
 /** The router view's slot props. */
@@ -196,6 +226,9 @@ async function mountBoundary(path: string, options: MountOptions = {}): Promise<
             { path: '/cleanup', component: CleanupFails },
             { path: '/directive', component: DirectiveFails },
             { path: '/late', component: LateFails },
+            { path: '/late-child', component: LateChild },
+            { path: '/functional', component: HostsFunctional },
+            { path: '/rethrows', component: RethrowsNavigationError },
             { path: '/blocked', component: Other, beforeEnter: [() => false] },
         ],
     });
@@ -203,6 +236,7 @@ async function mountBoundary(path: string, options: MountOptions = {}): Promise<
     const report = vi.fn(options.reference ?? ((): string => `REF-${++count}`));
     const initial = shallowRef<PageFailure | null>(options.initial ?? null);
     const errorHandler = vi.fn();
+    const handled = new Set<unknown>();
     let boundary: ErrorBoundary | null = null;
 
     const Boundary = defineComponent({
@@ -229,7 +263,11 @@ async function mountBoundary(path: string, options: MountOptions = {}): Promise<
 
     app.config.errorHandler = errorHandler;
     app.use(router);
-    app.provide(ERROR_INCIDENTS, { report, navigation: { latest: shallowRef(null), initial, dismiss: vi.fn() } });
+    app.provide(ERROR_INCIDENTS, {
+        report,
+        navigation: { latest: shallowRef(null), initial, dismiss: vi.fn() },
+        isHandled: error => handled.delete(error),
+    });
 
     await router.push(path);
 
@@ -243,7 +281,7 @@ async function mountBoundary(path: string, options: MountOptions = {}): Promise<
         throw new Error('The boundary did not set up.');
     }
 
-    return { app, router, host, boundary, report, errorHandler, initial };
+    return { app, router, host, boundary, report, errorHandler, initial, handled };
 }
 
 /** Navigate and let the render flush. */
@@ -276,6 +314,26 @@ describe('useErrorBoundary', () => {
         const { boundary } = await mountBoundary('/setup');
 
         expect(boundary.failure.value?.error).toBe(setupFailure);
+    });
+
+    it('replaces a page whose functional component throws', async () => {
+        const { boundary } = await mountBoundary('/functional');
+
+        expect(boundary.failure.value?.error).toBe(functionalFailure);
+    });
+
+    it('stops a navigation error the router already reported without replacing the page', async () => {
+        const { host, boundary, report, errorHandler, handled } = await mountBoundary('/rethrows');
+
+        handled.add(handledFailure);
+        handledTrigger.value++;
+        await nextTick();
+
+        expect(boundary.failure.value).toBeNull();
+        expect(report).not.toHaveBeenCalled();
+        expect(errorHandler).not.toHaveBeenCalled();
+        expect(handled.size).toBe(0);
+        expect(host.textContent).toBe('rethrows');
     });
 
     it('keeps a failure reported without a reference', async () => {
@@ -342,6 +400,20 @@ describe('useErrorBoundary', () => {
         expect(report).not.toHaveBeenCalled();
         expect(errorHandler).toHaveBeenCalledWith(lateFailure, expect.anything(), 'watcher callback');
         expect(host.textContent).toBe('other');
+    });
+
+    it('passes on a late failure from a component of a page already left and deactivated', async () => {
+        const { router, boundary, report, errorHandler } = await mountBoundary('/late-child', { keepAlive: true });
+
+        lateTrigger.value++;
+        await nextTick();
+        await navigate(router, '/other');
+        releaseLate();
+        await new Promise(resolve => setTimeout(resolve, 0));
+
+        expect(boundary.failure.value).toBeNull();
+        expect(report).not.toHaveBeenCalled();
+        expect(errorHandler).toHaveBeenCalledWith(lateFailure, expect.anything(), 'watcher callback');
     });
 
     it('replaces the shown page when its late failure arrives', async () => {
@@ -417,14 +489,15 @@ describe('useErrorBoundary', () => {
         });
 
         it('keeps a page failure when a first navigation failure arrives or clears', async () => {
-            const { boundary, initial } = await mountBoundary('/render');
+            const { boundary, initial, report } = await mountBoundary('/render');
 
             initial.value = failed;
             await nextTick();
             initial.value = null;
             await nextTick();
 
-            expect(boundary.failure.value?.error).toBe(renderFailure);
+            expect(boundary.failure.value).toStrictEqual({ error: renderFailure, reference: 'REF-1' });
+            expect(report).toHaveBeenCalledOnce();
         });
     });
 

@@ -1082,7 +1082,11 @@ function startNavigationErrors<T extends FoundationConfig>(
     });
 
     teardowns.push(navigation.teardown);
-    foundation.app.provide(ERROR_INCIDENTS, { report, navigation: navigation.errors });
+    foundation.app.provide(ERROR_INCIDENTS, {
+        report,
+        navigation: navigation.errors,
+        isHandled: navigation.isHandled,
+    });
 
     return navigation;
 }

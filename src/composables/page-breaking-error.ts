@@ -7,9 +7,9 @@
 
 const PRODUCTION_INFO = 'https://vuejs.org/error-reference/#runtime-';
 
-// Event handlers never break the page, nor do unmount, deactivate, vnode and
-// transition hooks, which can run for a page being left even when a shown
-// component reports them.
+// Event handlers never break the page, nor do unmount, deactivate, vnode,
+// transition and ref callbacks, which can run for a page being left even when a
+// shown component reports them.
 const PAGE_BREAKING_CODES = new Set([
     '0',
     '1',
@@ -17,7 +17,6 @@ const PAGE_BREAKING_CODES = new Set([
     '3',
     '4',
     '8',
-    '12',
     '13',
     '14',
     '15',
@@ -41,7 +40,6 @@ const PAGE_BREAKING_DESCRIPTIONS = new Set([
     'watcher callback',
     'watcher cleanup function',
     'directive hook',
-    'ref function',
     'async component loader',
     'scheduler flush',
     'component update',

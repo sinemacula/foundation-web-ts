@@ -5,32 +5,18 @@
  * @copyright   2026 Sine Macula Limited
  */
 
-import type { Router } from 'vue-router';
-
-import { type ChunkErrorRecovery, createChunkErrorRecovery } from '../router/chunk-error-recovery';
-import type { KeyValueStorage } from '@sinemacula/foundation/storage/key-value-storage';
+import {
+    type ChunkErrorRecovery,
+    type ChunkErrorRecoveryOptions,
+    createChunkErrorRecovery,
+} from '../router/chunk-error-recovery';
 
 /**
  * Options for {@link wireChunkRecovery}.
  */
-export interface WireChunkRecoveryOptions {
-    /** The router whose URLs recovery reloads at. */
-    readonly router: Router;
-
-    /** Per-tab storage recording the last recovery reload; null disables reloading. */
-    readonly storage: KeyValueStorage | null;
-
+export interface WireChunkRecoveryOptions extends ChunkErrorRecoveryOptions {
     /** Whether recovery is installed at all. Default true. */
     readonly enabled?: boolean;
-
-    /** Performs the recovery reload; defaults to a full document navigation. */
-    readonly reload?: (path: string) => void;
-
-    /** Resolves the current time; defaults to `Date.now`. */
-    readonly clock?: () => number;
-
-    /** The reload-loop guard window in milliseconds. */
-    readonly windowMs?: number;
 }
 
 /**
@@ -39,15 +25,5 @@ export interface WireChunkRecoveryOptions {
  * @returns the recovery, or null when disabled
  */
 export function wireChunkRecovery(options: WireChunkRecoveryOptions): ChunkErrorRecovery | null {
-    if (!(options.enabled ?? true)) {
-        return null;
-    }
-
-    return createChunkErrorRecovery({
-        router: options.router,
-        storage: options.storage,
-        ...(options.reload === undefined ? {} : { reload: options.reload }),
-        ...(options.clock === undefined ? {} : { clock: options.clock }),
-        ...(options.windowMs === undefined ? {} : { windowMs: options.windowMs }),
-    });
+    return (options.enabled ?? true) ? createChunkErrorRecovery(options) : null;
 }

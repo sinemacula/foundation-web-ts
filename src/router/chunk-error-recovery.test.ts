@@ -234,6 +234,23 @@ describe('createChunkErrorRecovery', () => {
         expect(declined).toHaveLength(1);
     });
 
+    it('returns exactly false for an error it declines, never throwing', () => {
+        const recover = createChunkErrorRecovery({
+            router: buildRouter(() => Promise.reject(chunkImportError())),
+            storage: {
+                get: () => {
+                    throw new Error('storage down');
+                },
+                set: () => undefined,
+                remove: () => undefined,
+            },
+            reload: vi.fn(),
+        });
+
+        expect(recover(chunkImportError(), '/broken')).toBe(false);
+        expect(recover(new Error('unrelated'), '/broken')).toBe(false);
+    });
+
     it('declines when the storage throws', async () => {
         const router = buildRouter(() => Promise.reject(chunkImportError()));
         const reload = vi.fn();
