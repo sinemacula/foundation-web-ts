@@ -7,22 +7,18 @@
 
 import type { Router } from 'vue-router';
 
-import type { ErrorReporter } from '@sinemacula/foundation/reporting/error-reporter';
-import { installChunkErrorRecovery } from '../router/chunk-error-recovery';
+import { type ChunkErrorRecovery, createChunkErrorRecovery } from '../router/chunk-error-recovery';
 import type { KeyValueStorage } from '@sinemacula/foundation/storage/key-value-storage';
 
 /**
  * Options for {@link wireChunkRecovery}.
  */
 export interface WireChunkRecoveryOptions {
-    /** The router whose navigation errors are inspected and recovered. */
+    /** The router whose URLs recovery reloads at. */
     readonly router: Router;
 
     /** Per-tab storage recording the last recovery reload; null disables reloading. */
     readonly storage: KeyValueStorage | null;
-
-    /** Receives non-chunk router errors, and chunk errors a reload did not cure. */
-    readonly reporter: ErrorReporter;
 
     /** Whether recovery is installed at all. Default true. */
     readonly enabled?: boolean;
@@ -38,19 +34,18 @@ export interface WireChunkRecoveryOptions {
 }
 
 /**
- * Wire chunk-load-failure recovery onto the router.
+ * Create the chunk-load-failure recovery for the router's navigation errors.
  *
- * @returns the teardown removing the error handler, or null when disabled
+ * @returns the recovery, or null when disabled
  */
-export function wireChunkRecovery(options: WireChunkRecoveryOptions): (() => void) | null {
+export function wireChunkRecovery(options: WireChunkRecoveryOptions): ChunkErrorRecovery | null {
     if (!(options.enabled ?? true)) {
         return null;
     }
 
-    return installChunkErrorRecovery({
+    return createChunkErrorRecovery({
         router: options.router,
         storage: options.storage,
-        reporter: options.reporter,
         ...(options.reload === undefined ? {} : { reload: options.reload }),
         ...(options.clock === undefined ? {} : { clock: options.clock }),
         ...(options.windowMs === undefined ? {} : { windowMs: options.windowMs }),

@@ -22,6 +22,11 @@ const messages: LocaleMessages = {
         title: 'Something went wrong',
         message: 'An unexpected error occurred. Reloading the page usually fixes it.',
         action: 'Reload',
+        reference: 'Reference',
+    },
+    navigation: {
+        message: "That page couldn't be opened.",
+        referenced: "That page couldn't be opened. Reference: {reference}",
     },
 };
 

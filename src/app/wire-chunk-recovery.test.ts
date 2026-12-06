@@ -5,146 +5,91 @@
  * @copyright   2026 Sine Macula Limited
  */
 
-import { describe, expect, it, vi } from 'vitest';
-import { defineComponent } from 'vue';
-import type { RouteRecordRaw, Router } from 'vue-router';
-import { createMemoryHistory, createRouter } from 'vue-router';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createMemoryHistory, createRouter, createWebHistory, type Router } from 'vue-router';
 
-import type { ErrorReporter } from '@sinemacula/foundation/reporting/error-reporter';
 import { MemoryStorage } from '@sinemacula/foundation/storage/memory-storage';
 import { wireChunkRecovery } from './wire-chunk-recovery';
-
-const EmptyComponent = defineComponent({ render: () => null });
 
 /** Build the error a browser throws when a lazy route chunk fails to load. */
 function chunkImportError(): TypeError {
     return new TypeError('Failed to fetch dynamically imported module: http://example.com/assets/broken.js');
 }
 
-/** Build a router whose `/broken` route lazy-loads via the given loader. */
-function buildRouter(brokenLoader: () => Promise<never>): Router {
-    const routes: RouteRecordRaw[] = [
-        { path: '/', component: EmptyComponent },
-        { path: '/broken', component: brokenLoader },
-    ];
-
-    return createRouter({ history: createMemoryHistory(), routes });
-}
-
-/** Build an error reporter whose methods are spies. */
-function fakeReporter(): ErrorReporter {
-    return { captureError: vi.fn(), captureMessage: vi.fn(), setUser: vi.fn() };
-}
-
-/** Navigate to `/broken`, swallowing the router's own rejection. */
-async function navigateToBroken(router: Router): Promise<void> {
-    await router.push('/broken').catch(() => {
-        // The push rejects too; only the onError handler is under test.
-    });
+/** Build a router with no routes; recovery only resolves URLs through it. */
+function buildRouter(): Router {
+    return createRouter({ history: createMemoryHistory(), routes: [] });
 }
 
 describe('wireChunkRecovery', () => {
-    it('installs recovery by default and reloads on the first chunk-load failure', async () => {
-        const router = buildRouter(() => Promise.reject(chunkImportError()));
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('creates recovery by default that reloads on the first chunk-load failure', () => {
         const storage = new MemoryStorage();
         const reload = vi.fn();
+        const recover = wireChunkRecovery({ router: buildRouter(), storage, reload, clock: () => 1_000 });
 
-        const teardown = wireChunkRecovery({
-            router,
-            storage,
-            reporter: fakeReporter(),
-            reload,
-            clock: () => 1_000,
-        });
-
-        await navigateToBroken(router);
-
-        expect(typeof teardown).toBe('function');
+        expect(recover?.(chunkImportError(), '/broken')).toBe(true);
         expect(reload).toHaveBeenCalledWith('/broken');
         expect(storage.get('chunk-recovery.reloaded-at')).toBe('1000');
     });
 
-    it('returns null and installs nothing when disabled', async () => {
-        const router = buildRouter(() => Promise.reject(chunkImportError()));
-        const storage = new MemoryStorage();
-        const reporter = fakeReporter();
-        const reload = vi.fn();
-
-        const teardown = wireChunkRecovery({ router, storage, reporter, enabled: false, reload });
-
-        await navigateToBroken(router);
-
-        expect(teardown).toBeNull();
-        expect(reload).not.toHaveBeenCalled();
-        expect(reporter.captureError).not.toHaveBeenCalled();
-        expect(storage.get('chunk-recovery.reloaded-at')).toBeNull();
+    it('returns null when disabled', () => {
+        expect(wireChunkRecovery({ router: buildRouter(), storage: new MemoryStorage(), enabled: false })).toBeNull();
     });
 
-    it('installs recovery when enabled explicitly', async () => {
-        const router = buildRouter(() => Promise.reject(chunkImportError()));
-        const storage = new MemoryStorage();
+    it('creates recovery when enabled explicitly', () => {
         const reload = vi.fn();
-
-        wireChunkRecovery({ router, storage, reporter: fakeReporter(), enabled: true, reload, clock: () => 1_000 });
-
-        await navigateToBroken(router);
-
-        expect(reload).toHaveBeenCalledTimes(1);
-    });
-
-    it('threads the clock and recovery window through to the reload-loop guard', async () => {
-        const router = buildRouter(() => Promise.reject(chunkImportError()));
-        const storage = new MemoryStorage();
-        const reporter = fakeReporter();
-        const reload = vi.fn();
-        let now = 1_000;
-
-        wireChunkRecovery({ router, storage, reporter, reload, clock: () => now, windowMs: 5_000 });
-
-        await navigateToBroken(router);
-
-        now += 4_999;
-        await navigateToBroken(router);
-
-        expect(reload).toHaveBeenCalledTimes(1);
-        expect(reporter.captureError).toHaveBeenCalledWith(expect.any(TypeError), {
-            source: 'router',
-            path: '/broken',
+        const recover = wireChunkRecovery({
+            router: buildRouter(),
+            storage: new MemoryStorage(),
+            enabled: true,
+            reload,
+            clock: () => 1_000,
         });
 
-        now += 1;
-        await navigateToBroken(router);
+        expect(recover?.(chunkImportError(), '/broken')).toBe(true);
+        expect(reload).toHaveBeenCalledTimes(1);
+    });
 
+    it('threads the clock and recovery window through to the reload-loop guard', () => {
+        const storage = new MemoryStorage();
+        const reload = vi.fn();
+        let now = 1_000;
+        const recover = wireChunkRecovery({
+            router: buildRouter(),
+            storage,
+            reload,
+            clock: () => now,
+            windowMs: 5_000,
+        });
+
+        expect(recover?.(chunkImportError(), '/broken')).toBe(true);
+
+        now += 4_999;
+
+        expect(recover?.(chunkImportError(), '/broken')).toBe(false);
+
+        now += 1;
+
+        expect(recover?.(chunkImportError(), '/broken')).toBe(true);
         expect(reload).toHaveBeenCalledTimes(2);
         expect(storage.get('chunk-recovery.reloaded-at')).toBe('6000');
     });
 
-    it('forwards non-chunk router errors to the reporter with the default tuning', async () => {
-        const router = buildRouter(() => Promise.reject(new Error('exploded while parsing props')));
+    it('declines non-chunk errors and reloads through the document by default', () => {
+        const router = createRouter({ history: createWebHistory('/app/'), routes: [] });
         const storage = new MemoryStorage();
-        const reporter = fakeReporter();
+        const recover = wireChunkRecovery({ router, storage });
+        const assign = vi.fn();
 
-        wireChunkRecovery({ router, storage, reporter });
+        vi.stubGlobal('location', { href: 'https://app.test/app/', assign, reload: vi.fn() });
 
-        await navigateToBroken(router);
-
-        expect(reporter.captureError).toHaveBeenCalledWith(expect.any(Error), { source: 'router', path: '/broken' });
+        expect(recover?.(new Error('exploded while parsing props'), '/broken')).toBe(false);
         expect(storage.get('chunk-recovery.reloaded-at')).toBeNull();
-    });
-
-    it('returns a teardown that removes the error handler', async () => {
-        const router = buildRouter(() => Promise.reject(chunkImportError()));
-        const storage = new MemoryStorage();
-        const reporter = fakeReporter();
-        const reload = vi.fn();
-
-        const teardown = wireChunkRecovery({ router, storage, reporter, reload, clock: () => 1_000 });
-
-        teardown?.();
-
-        await navigateToBroken(router);
-
-        expect(reload).not.toHaveBeenCalled();
-        expect(reporter.captureError).not.toHaveBeenCalled();
+        expect(recover?.(chunkImportError(), '/broken')).toBe(true);
+        expect(assign).toHaveBeenCalledWith('https://app.test/app/broken');
     });
 });

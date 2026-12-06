@@ -5,9 +5,8 @@
  * @copyright   2026 Sine Macula Limited
  */
 
-import type { RouteLocationNormalized, Router } from 'vue-router';
+import type { Router } from 'vue-router';
 
-import type { ErrorReporter } from '@sinemacula/foundation/reporting/error-reporter';
 import type { KeyValueStorage } from '@sinemacula/foundation/storage/key-value-storage';
 import { BrowserStorage } from '../storage/browser-storage';
 
@@ -17,7 +16,7 @@ const DEFAULT_WINDOW_MS = 60_000;
 const STORAGE_KEY = 'chunk-recovery.reloaded-at';
 
 /**
- * Options for installing chunk-load-failure recovery on a router.
+ * Options for recovering a router from chunk-load failures.
  */
 export interface ChunkErrorRecoveryOptions {
     /** The router whose navigation errors are inspected and recovered. */
@@ -25,9 +24,6 @@ export interface ChunkErrorRecoveryOptions {
 
     /** Per-tab storage surviving a reload that records the last recovery; null or unwritable storage disables reloading. */
     readonly storage: KeyValueStorage | null;
-
-    /** Receives non-chunk router errors, and chunk errors a reload did not cure. */
-    readonly reporter?: ErrorReporter;
 
     /** Performs the recovery reload; defaults to a full document load of the router's URL for `targetPath`. */
     readonly reload?: (targetPath: string) => void;
@@ -40,26 +36,29 @@ export interface ChunkErrorRecoveryOptions {
 }
 
 /**
- * Install a router error handler that reloads the document on a chunk-load
- * failure at most once per tab within `windowMs`, and reports every other
- * router error, including a chunk failure it could not or would not reload;
- * the handler never throws, so later error listeners still run.
+ * Recovers a failed navigation to `targetPath`.
  *
- * @returns a teardown that removes the error handler
+ * @returns whether recovery took the failure over by reloading the document
  */
-export function installChunkErrorRecovery(options: ChunkErrorRecoveryOptions): () => void {
-    const { router, storage, reporter } = options;
+export type ChunkErrorRecovery = (error: unknown, targetPath: string) => boolean;
+
+/**
+ * Create a recovery that reloads the document on a chunk-load failure at most
+ * once per tab within `windowMs`, declining every other error, a chunk failure
+ * inside the window, and one it cannot record or reload for. It never throws.
+ */
+export function createChunkErrorRecovery(options: ChunkErrorRecoveryOptions): ChunkErrorRecovery {
+    const { router, storage } = options;
     const reload = options.reload ?? ((targetPath: string): void => reloadDocument(router.resolve(targetPath).href));
     const clock = options.clock ?? Date.now;
     const windowMs = options.windowMs ?? DEFAULT_WINDOW_MS;
 
     /**
-     * Reload for a recoverable chunk failure; report anything else.
+     * Reload for a recoverable chunk failure outside the guard window.
      */
-    const recover = (error: unknown, targetPath: string): void => {
+    const attemptRecovery = (error: unknown, targetPath: string): boolean => {
         if (!isChunkLoadError(error) || storage === null) {
-            report(reporter, error, targetPath);
-            return;
+            return false;
         }
 
         const now = clock();
@@ -67,27 +66,27 @@ export function installChunkErrorRecovery(options: ChunkErrorRecoveryOptions): (
         const elapsed = now - lastReloadAt;
 
         if (elapsed >= 0 && elapsed < windowMs) {
-            report(reporter, error, targetPath);
-            return;
+            return false;
         }
 
         storage.set(STORAGE_KEY, String(now));
 
         if (storage.get(STORAGE_KEY) !== String(now)) {
-            report(reporter, error, targetPath);
-            return;
+            return false;
         }
 
         reload(targetPath);
+
+        return true;
     };
 
-    return router.onError((error: unknown, to: RouteLocationNormalized) => {
+    return (error, targetPath) => {
         try {
-            recover(error, to.fullPath);
+            return attemptRecovery(error, targetPath);
         } catch {
-            report(reporter, error, to.fullPath);
+            return false;
         }
-    });
+    };
 }
 
 /**
@@ -107,18 +106,6 @@ export function tabRecoveryStorage(targetWindow: Window): KeyValueStorage | null
         return new BrowserStorage(targetWindow.sessionStorage);
     } catch {
         return null;
-    }
-}
-
-/**
- * Hand `error` to the reporter, falling back to the console when the reporter
- * itself throws.
- */
-function report(reporter: ErrorReporter | undefined, error: unknown, path: string): void {
-    try {
-        reporter?.captureError(error, { source: 'router', path });
-    } catch {
-        console.error(error);
     }
 }
 

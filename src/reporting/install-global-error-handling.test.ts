@@ -122,6 +122,40 @@ function makeWindow(): FakeWindow {
 }
 
 describe('installGlobalErrorHandling', () => {
+    describe('handled errors', () => {
+        it('skips an error another handler already reported, on every channel', () => {
+            const app = createApp(Stub);
+            const reporter = makeReporter();
+            const win = makeWindow();
+            const handled = new Error('handled');
+            const isHandled = vi.fn((error: unknown) => error === handled);
+
+            installGlobalErrorHandling({ app, reporter, targetWindow: win, isHandled });
+
+            app.config.errorHandler?.(handled, null, 'component event handler');
+            win.dispatchError({ error: handled, message: 'handled' });
+            win.dispatchRejection(handled);
+
+            expect(reporter.captureErrorCalls).toHaveLength(0);
+            expect(isHandled).toHaveBeenCalledTimes(3);
+        });
+
+        it('reports an error no other handler reported', () => {
+            const app = createApp(Stub);
+            const reporter = makeReporter();
+            const win = makeWindow();
+            const fresh = new Error('fresh');
+
+            installGlobalErrorHandling({ app, reporter, targetWindow: win, isHandled: () => false });
+
+            win.dispatchRejection(fresh);
+
+            expect(reporter.captureErrorCalls).toStrictEqual([
+                { error: fresh, context: { source: 'unhandledrejection' } },
+            ]);
+        });
+    });
+
     describe('Vue error handler', () => {
         it('captures Vue errors via app.config.errorHandler', () => {
             const app = createApp(Stub);

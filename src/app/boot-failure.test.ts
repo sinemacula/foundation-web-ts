@@ -8,27 +8,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { NullErrorReporter } from '@sinemacula/foundation/reporting/null-error-reporter';
-import { BootFailureReporter, createBootFailureReference } from './boot-failure';
-
-describe('createBootFailureReference', () => {
-    it('formats two groups of four unambiguous characters', () => {
-        expect(createBootFailureReference()).toMatch(/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
-    });
-
-    it('maps each random byte onto the alphabet', () => {
-        const random = vi.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation(array => {
-            (array as Uint8Array).set([0, 1, 31, 32, 255, 18, 10, 30]);
-
-            return array;
-        });
-
-        try {
-            expect(createBootFailureReference()).toBe('01Z0-ZJAY');
-        } finally {
-            random.mockRestore();
-        }
-    });
-});
+import { BootFailureReporter } from './boot-failure';
 
 describe('BootFailureReporter', () => {
     const failure = new Error('boot failed');

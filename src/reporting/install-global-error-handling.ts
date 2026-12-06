@@ -25,6 +25,9 @@ export interface GlobalErrorHandlingOptions {
 
     /** The window to attach native error listeners to; defaults to the global window. */
     readonly targetWindow?: Window;
+
+    /** Whether another handler already reported the error, so it is not reported again. */
+    readonly isHandled?: (error: unknown) => boolean;
 }
 
 /** Marks a Vue error handler installed by {@link installGlobalErrorHandling} with its installation. */
@@ -63,7 +66,11 @@ function nearestLive(handler: VueErrorHandler | undefined): VueErrorHandler | un
  * is configured.
  */
 function capture(options: GlobalErrorHandlingOptions, error: unknown, context: Record<string, unknown>): void {
-    const { reporter, trail } = options;
+    const { reporter, trail, isHandled } = options;
+
+    if (isHandled?.(error) === true) {
+        return;
+    }
 
     reporter.captureError(error, trail === undefined ? context : { ...context, breadcrumbs: trail.list() });
 }

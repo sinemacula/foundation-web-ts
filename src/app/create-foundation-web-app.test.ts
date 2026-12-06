@@ -10,8 +10,8 @@ import { createPinia, defineStore } from 'pinia';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h, inject, nextTick, onMounted, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
-import type { RouteRecordRaw, RouterHistory } from 'vue-router';
-import { createMemoryHistory, createWebHistory } from 'vue-router';
+import type { NavigationGuardWithThis, RouteRecordRaw, RouterHistory } from 'vue-router';
+import { createMemoryHistory, createWebHistory, isNavigationFailure, RouterView } from 'vue-router';
 
 import type * as PageTracking from '@sinemacula/foundation/analytics/install-page-tracking';
 import { NullAnalyticsTracker } from '@sinemacula/foundation/analytics/null-analytics-tracker';
@@ -21,6 +21,8 @@ import type { ConnectivityMonitor } from '@sinemacula/foundation/connectivity/co
 import type { UpdateMonitor } from '../updates/update-monitor';
 import { CONNECTIVITY_MONITOR, useConnectivity } from '../composables/use-connectivity';
 import { useCookiesAccepted } from '../composables/use-cookies-accepted';
+import { type ErrorBoundary, useErrorBoundary } from '../composables/use-error-boundary';
+import { useNavigationError } from '../composables/use-navigation-error';
 import { useNumericDate } from '../composables/use-numeric-date';
 import { createCookieWindow } from '../cookies/test-support/cookie-window';
 import { createWebEnvironment } from '../config/web-environment';
@@ -36,7 +38,7 @@ import { ToastService } from '../notifications/toast-service';
 import type { RealtimeConnection } from '@sinemacula/foundation/realtime/realtime-connection';
 import { NullErrorReporter } from '@sinemacula/foundation/reporting/null-error-reporter';
 import type * as GlobalErrorHandling from '../reporting/install-global-error-handling';
-import type * as ChunkErrorRecovery from '../router/chunk-error-recovery';
+import type * as NavigationErrors from '../router/navigation-errors';
 import type { RouteMiddleware } from '../router/middleware';
 import { next } from '@sinemacula/foundation/router/middleware';
 import { BrowserStorage } from '../storage/browser-storage';
@@ -115,12 +117,18 @@ vi.mock('../i18n/document-title', async importOriginal => {
     return { ...actual, installDocumentTitleSync: teardownLog.recorded('title-sync', actual.installDocumentTitleSync) };
 });
 
-vi.mock('../router/chunk-error-recovery', async importOriginal => {
-    const actual = await importOriginal<typeof ChunkErrorRecovery>();
+vi.mock('../router/navigation-errors', async importOriginal => {
+    const actual = await importOriginal<typeof NavigationErrors>();
 
     return {
         ...actual,
-        installChunkErrorRecovery: teardownLog.recorded('chunk-recovery', actual.installChunkErrorRecovery),
+        installNavigationErrorHandling: (
+            ...args: Parameters<typeof actual.installNavigationErrorHandling>
+        ): ReturnType<typeof actual.installNavigationErrorHandling> => {
+            const handling = actual.installNavigationErrorHandling(...args);
+
+            return { ...handling, teardown: teardownLog.recorded('navigation-errors', () => handling.teardown)() };
+        },
     };
 });
 
@@ -141,7 +149,7 @@ const BOOT_PHASE_ORDER = [
     'stores',
     'locale',
     'router',
-    'chunk-recovery',
+    'navigation-errors',
     'error-handling',
     'realtime',
     'boot-modules',
@@ -493,6 +501,15 @@ const TIME_ZONE_FORMATS = {
 
 /** A time of day in the locale's clock. */
 const CLOCK_FORMATS = { datetime: { 'en-US': { clock: { hour: 'numeric', minute: '2-digit' } } } } as const;
+
+/** What a test root captured while setting up. */
+interface Captured {
+    /** The root's error boundary, once set up. */
+    boundary: ErrorBoundary | null;
+
+    /** The root's navigation errors, once set up. */
+    feedback: ReturnType<typeof useNavigationError> | null;
+}
 
 /**
  * Boot the app with the default test options and any overrides.
@@ -2074,7 +2091,10 @@ describe('createFoundationWebApp', () => {
             await app.router.push('/lazy').catch(() => undefined);
 
             expect(reload).not.toHaveBeenCalled();
-            expect(captureSpy).toHaveBeenCalledWith(expect.any(Error), { source: 'router', path: '/lazy' });
+            expect(captureSpy).toHaveBeenCalledWith(
+                expect.any(Error),
+                expect.objectContaining({ source: 'router', path: '/lazy', reference: expect.any(String) }),
+            );
 
             app.dispose();
         });
@@ -2094,6 +2114,129 @@ describe('createFoundationWebApp', () => {
             expect(reload).not.toHaveBeenCalled();
             expect(app.monitors.updates).toBeNull();
             expect(app.monitors.connectivity).not.toBeNull();
+
+            app.dispose();
+        });
+    });
+
+    describe('navigation errors and the error boundary', () => {
+        const guardFailure = new Error('guard threw');
+
+        /** Build a home module whose `/` guard runs `guard` and whose `/broken` guard throws. */
+        function guardedModule(guard: NavigationGuardWithThis<undefined> = () => undefined): ModuleDefinition {
+            return homeModule({
+                routes: [
+                    { path: '/', name: 'home.index', component: EmptyComponent, beforeEnter: guard },
+                    {
+                        path: '/broken',
+                        name: 'home.broken',
+                        component: EmptyComponent,
+                        beforeEnter: () => {
+                            throw guardFailure;
+                        },
+                    },
+                ],
+            });
+        }
+
+        /** A root that wraps the router view in an error boundary, exposing it. */
+        function boundaryRoot(found: Captured): ReturnType<typeof defineComponent> {
+            return defineComponent({
+                setup() {
+                    const boundary = useErrorBoundary();
+
+                    found.boundary = boundary;
+
+                    return () => (boundary.failure.value === null ? h(RouterView) : h('p', 'fallback'));
+                },
+            });
+        }
+
+        it('mounts after a first navigation error, showing it through the boundary under the app reference', async () => {
+            const reporter = new NullErrorReporter();
+            const captureSpy = vi.spyOn(reporter, 'captureError');
+            const seams = makeSeams();
+            const host = seams.targetDocument.createElement('div');
+            const found: Captured = { boundary: null, feedback: null };
+
+            const app = await bootApp({
+                root: boundaryRoot(found),
+                modules: [
+                    guardedModule(() => {
+                        throw guardFailure;
+                    }),
+                ],
+                observability: { reporter: () => reporter, reference: () => 'GA-0001' },
+                platform: seams,
+            });
+
+            await app.start(host);
+
+            expect(found.boundary?.failure.value).toStrictEqual({ error: guardFailure, reference: 'GA-0001' });
+            expect(captureSpy).toHaveBeenCalledExactlyOnceWith(
+                guardFailure,
+                expect.objectContaining({ source: 'router', path: '/', reference: 'GA-0001' }),
+            );
+            expect(host.textContent).toBe('fallback');
+
+            app.dispose();
+        });
+
+        it('rejects start with the navigation failure when a guard aborts the first navigation', async () => {
+            const reporter = new NullErrorReporter();
+            const captureSpy = vi.spyOn(reporter, 'captureError');
+            const seams = makeSeams();
+            const host = seams.targetDocument.createElement('div');
+
+            const app = await bootApp({
+                modules: [guardedModule(() => false)],
+                observability: { reporter: () => reporter },
+                platform: seams,
+            });
+
+            const failure: unknown = await app.start(host).catch((error: unknown) => error);
+
+            expect(isNavigationFailure(failure)).toBe(true);
+            expect(captureSpy).not.toHaveBeenCalled();
+            expect(host.innerHTML).toBe('');
+
+            app.dispose();
+        });
+
+        it('reports a guard error from a page once, however its rejection is delivered', async () => {
+            const reporter = new NullErrorReporter();
+            const captureSpy = vi.spyOn(reporter, 'captureError');
+            const seams = makeSeams();
+            const host = seams.targetDocument.createElement('div');
+            const found: Captured = { boundary: null, feedback: null };
+
+            const app = await bootApp({
+                root: defineComponent({
+                    setup() {
+                        found.feedback = useNavigationError();
+
+                        return () => h(RouterView);
+                    },
+                }),
+                modules: [guardedModule()],
+                observability: { reporter: () => reporter, reference: () => 'GA-0002' },
+                platform: seams,
+            });
+
+            await app.start(host);
+            await app.router.push('/broken').catch(() => undefined);
+            seams.targetWindow.dispatchToListeners('unhandledrejection', {
+                type: 'unhandledrejection',
+                reason: guardFailure,
+            } as unknown as Event);
+
+            expect(captureSpy).toHaveBeenCalledOnce();
+            expect(found.feedback?.latest.value).toStrictEqual({
+                error: guardFailure,
+                reference: 'GA-0002',
+                path: '/broken',
+            });
+            expect(app.router.currentRoute.value.path).toBe('/');
 
             app.dispose();
         });
@@ -2289,7 +2432,7 @@ describe('createFoundationWebApp', () => {
                 'realtime.disconnect',
                 'page-tracking',
                 'error-handling',
-                'chunk-recovery',
+                'navigation-errors',
                 'title-sync',
                 'history.destroy',
                 'dispose:store-2',

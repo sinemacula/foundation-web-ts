@@ -30,7 +30,7 @@ adapters and services below.
 | -------------------- | --------------------------------------------------------------------------------------------------------------------- | --------------------------------- | --------- |
 | `src/activity/`      | Detects when the user has stopped interacting, for policies like auto-logout                                          | `IdleMonitor` (no port)           | no        |
 | `src/app/`           | The composition root: `createFoundationWebApp` wires every subsystem in order, plus the service holders and accessors | `createFoundationWebApp`          | runtime   |
-| `src/composables/`   | Reusable Vue composables: connectivity, cookie support, focus trap, numeric dates, pagination, route-query state      | -                                 | runtime   |
+| `src/composables/`   | Vue composables: connectivity, cookie support, page errors, focus trap, numeric dates, pagination, route-query state  | -                                 | runtime   |
 | `src/config/`        | The web environment over build-time variables and the runtime document                                                | `EnvironmentSource`               | no        |
 | `src/connectivity/`  | Confirmed browser connectivity: online/offline hints, site reachability probes, paused while the page is hidden       | `ConnectivityMonitor`             | no        |
 | `src/cookies/`       | Whether the browser keeps the cookies the application relies on, checked once per page load                           | `CookieSupport` (no port)         | no        |
@@ -40,8 +40,8 @@ adapters and services below.
 | `src/notifications/` | Toast and confirm-dialog services - state and lifecycle only; rendering stays app-side                                | `ToastService` / `ConfirmService` | runtime   |
 | `src/query/`         | List-query, resource and API-query composables over the foundation `ApiQuery` and `ResourceClient`                    | `ResourceClient` (service)        | runtime   |
 | `src/realtime/`      | The EventSource adapter of the foundation realtime port (the WebSocket adapter ships in foundation)                   | `RealtimeConnection`              | no        |
-| `src/reporting/`     | Installs the global error handlers that feed the foundation error reporter and breadcrumb trail                       | `ErrorReporter`                   | type-only |
-| `src/router/`        | Vue Router binding: router factory, route-meta typing, middleware wiring, chunk-load recovery, navigation progress    | `RouteMiddleware` (contract)      | runtime   |
+| `src/reporting/`     | Global error handlers feeding the foundation error reporter, and the references users quote                           | `ErrorReporter`                   | type-only |
+| `src/router/`        | Vue Router binding: router factory, route meta, middleware, chunk recovery, navigation errors, progress               | `RouteMiddleware` (contract)      | runtime   |
 | `src/session/`       | The opt-in session module: bearer-auth store, route guards, token refresh, redirect handling, and session persistence | `SessionApi`                      | runtime   |
 | `src/storage/`       | Browser and strict Web Storage adapters, the IndexedDB session record store and the Web Locks session lock            | `KeyValueStorage`                 | no        |
 | `src/support/`       | Clipboard access                                                                                                      | -                                 | no        |
@@ -161,7 +161,7 @@ Top-level: `root` (the component mounted by `start()`), `modules` (the explicit 
 | `colorScheme`       | `defaultPreference` (default `system`), `storageKey` (default `theme`), `themeColors` for `theme-color`                           |
 | `timeZone`          | `storageKey` (default `timeZone`) - the persisted time-zone preference                                                            |
 | `formatPreferences` | `storageKey` (default `formatPreferences`) - the persisted clock and numeric date preferences                                     |
-| `observability`     | `reporter` / `analytics` / `logger` adapter factories over the frozen config                                                      |
+| `observability`     | `reporter` / `analytics` / `logger` adapter factories, and the `reference` failures are reported under                            |
 | `featureFlags`      | Provider factory; defaults to the static adapter over `featureFlags.flags`                                                        |
 | `realtime`          | Opt-in connection factory; installed into the realtime holder, disconnected on dispose                                            |
 | `notifications`     | `toasts` / `confirm` service instances - state only, rendering hosts stay application-side                                        |
@@ -317,6 +317,53 @@ A native `<input type="date">` cannot take a custom shape, as the browser draws 
 Outside a booted application, such as in a component test, provide the services under `FORMAT_PREFERENCES_SERVICE` and
 `TIME_ZONE_SERVICE` (`./composables/preference-services`).
 
+#### Page errors
+
+When a routed page breaks after the application has mounted, `useErrorBoundary()` (`./composables/use-error-boundary`)
+replaces it with the application's error page inside the shell. Call it in a component that wraps the router view, such
+as `Shell > PageBoundary > RouterView`, and render the fallback in place of the view, since a component cannot catch its
+own errors:
+
+```vue
+<script setup lang="ts">
+const { failure } = useErrorBoundary();
+</script>
+
+<template>
+    <PageFailure v-if="failure" :reference="failure.reference" />
+    <RouterView v-else />
+</template>
+```
+
+- Setup, render, watcher, directive and lifecycle errors of the shown page replace it, async setup included. The failure
+  is reported once with `{ source: 'error-boundary', reference }` and kept from the global handler. Event handler errors
+  keep the page and reach global reporting, as do detached promise, timer and window errors. A nested boundary that
+  stops an error keeps it.
+- The first failure holds until a successful navigation changes `route.fullPath` (`resetKey` picks another part of the
+  route) or `reset()` remounts the page. Aborted, cancelled and duplicate navigations keep it. Later errors, the
+  fallback's own included, go to the application's error handling, so they are never recaptured.
+- Errors while a page unmounts, and late failures from a page already left, are reported but never replace the next
+  page.
+- A first navigation that fails with an error leaves no page, so it shows through the same `failure`, and `start()`
+  mounts so the shell renders. A guard that aborts the first navigation still rejects `start()`.
+- Reporting never breaks the fallback: a failure the reporter or reference generator rejects shows with a null
+  reference.
+- Move focus to the fallback's heading when it shows, and render the reference as selectable text.
+
+A navigation that fails with an error from a page, such as a guard that throws, keeps the current page. Chunk recovery
+sees it first, and an error it declines or gives up on is reported once with `{ source: 'router', path, reference }`
+across `router.onError`, a rejected `push()` and the global rejection handler. Only errors that are objects are
+recognised across those deliveries, so a thrown primitive can be reported twice. `useNavigationError()`
+(`./composables/use-navigation-error`) exposes it as `latest` until the next successful navigation or `dismiss()`, for
+the shell's navigation feedback.
+
+Each failure gets its own reference from `observability.reference`, shared with boot failures. To prefix the default
+format, wrap `createErrorReference` (`./reporting/error-reference`):
+
+```ts
+observability: { reference: () => `GA-${createErrorReference()}` },
+```
+
 #### Entry point
 
 The whole composition root is one call. The canonical example is the playground's (`playground/src/boot.ts`, called
@@ -371,13 +418,15 @@ reported with `source: 'boot'` once the error reporter is wired, everything inst
 rejects with a `FoundationWebBootError`: the original error is its `cause`, and `reference` is the short code the report
 carries in its context (null when nothing was reported), for the application's fallback page to show. Teardown failures
 are reported under the same reference. `observability.reference` replaces the default random `XXXX-XXXX` generator.
-`start(selector?)` awaits `router.isReady()` and then mounts (default `#app`), so initialisation completes before any
-component renders. A handle starts once: a second `start()` rejects, and so does a `start()` after, or racing,
-`dispose()`. The handle also exposes the assembled `app`, `router`, `pinia` and `i18n`, the frozen `config` tree, typed
-references to every installed service under `services`, and the started `monitors`, so tests never need ambient access.
+`start(selector?)` awaits the first navigation and then mounts (default `#app`), so initialisation completes before any
+component renders. A first navigation that fails with an error still mounts, showing through the error boundary, and one
+a guard aborts rejects `start()` with the router's navigation failure. A handle starts once: a second `start()` rejects,
+and so does a `start()` after, or racing, `dispose()`. The handle also exposes the assembled `app`, `router`, `pinia`
+and `i18n`, the frozen `config` tree, typed references to every installed service under `services`, and the started
+`monitors`, so tests never need ambient access.
 
 `dispose()` idempotently unmounts the root and tears down everything the boot installed, in reverse: the monitors,
-module boot teardowns, realtime disconnect, the page-tracking, global-error-handling, chunk recovery and title-sync
+module boot teardowns, realtime disconnect, the page-tracking, global-error-handling, navigation-error and title-sync
 uninstalls, the router history, store disposals, pending toasts and finally the time-zone and colour-scheme listeners.
 Every step runs even when one throws, and `dispose()` then rethrows the failure. Service holders are left installed;
 `resetFoundationWebServices()` clears them between tests and before booting a replacement application.
