@@ -107,8 +107,12 @@ test.describe('chunk-load recovery', { tag: '@engine' }, () => {
         expect(documentLoads).toEqual(['/', '/users']);
     });
 
-    test('does not reload again when the chunk is still missing', async ({ page, context, guard, dashboardPage }) => {
-        guard.allowConsoleError(/^Application failed to start\./u);
+    test('shows the error page with its reference when the chunk is still missing after the reload', async ({
+        page,
+        context,
+        guard,
+        dashboardPage,
+    }) => {
         await removeUsersChunk(context, guard);
 
         const documentLoads = recordDocumentLoads(page);
@@ -118,7 +122,8 @@ test.describe('chunk-load recovery', { tag: '@engine' }, () => {
 
         await page.getByRole('link', { name: 'Users' }).click();
 
-        await expect(page.getByText('The application could not start.')).toBeVisible();
+        await expect(page.getByRole('heading', { name: 'Something went wrong' })).toBeFocused();
+        await expect(page.getByText(/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/u)).toBeVisible();
         expect(documentLoads).toEqual(['/', '/users']);
     });
 

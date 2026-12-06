@@ -18,12 +18,16 @@ const { t } = useI18n();
 const { failure } = useErrorBoundary();
 const heading = useTemplateRef<HTMLElement>('heading');
 
-watch(failure, async current => {
-    if (current !== null) {
-        await nextTick();
-        heading.value?.focus();
-    }
-});
+watch(
+    failure,
+    async current => {
+        if (current !== null) {
+            await nextTick();
+            heading.value?.focus();
+        }
+    },
+    { immediate: true },
+);
 
 const handleReload = (): void => location.reload();
 </script>
