@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/sinemacula/foundation-web-ts/compare/v0.7.0...v0.8.0) (2026-12-06)
+
+
+### Features
+
+* **router:** replace broken routed pages with a referenced error page ([#193](https://github.com/sinemacula/foundation-web-ts/issues/193)) ([fa4cae6](https://github.com/sinemacula/foundation-web-ts/commit/fa4cae6c6cc5b78463a7090c55e9e8c2e6b2ba2c))
+
 ## [0.7.0](https://github.com/sinemacula/foundation-web-ts/compare/v0.6.0...v0.7.0) (2026-12-01)
 
 
