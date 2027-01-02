@@ -15,8 +15,11 @@ import { join, resolve } from 'node:path';
 import { chromium } from '@playwright/test';
 
 const ROOT = resolve(import.meta.dirname, '..');
+// An address rather than `localhost`, which can resolve to IPv6 for the server
+// and IPv4 for the client.
+const HOST = '127.0.0.1';
 const PORT = 4174;
-const CONSUMER_URL = `http://localhost:${PORT}/`;
+const CONSUMER_URL = `http://${HOST}:${PORT}/`;
 
 /**
  * A step of the consumer smoke test that failed.
@@ -234,20 +237,25 @@ document.documentElement.dataset['emptySurfaces'] = String(surfaces.filter(surfa
  */
 async function waitForServer(url, timeoutMs = 30_000) {
     const deadline = Date.now() + timeoutMs;
+    let lastFailure = 'no response';
 
     while (Date.now() < deadline) {
         try {
-            if ((await fetch(url)).ok) {
+            const response = await fetch(url);
+
+            if (response.ok) {
                 return;
             }
-        } catch {
-            // Not listening yet.
+
+            lastFailure = `HTTP ${response.status}`;
+        } catch (error) {
+            lastFailure = error.cause?.message ?? error.message;
         }
 
         await new Promise(resolveDelay => setTimeout(resolveDelay, 250));
     }
 
-    throw new ConsumerSmokeError(`The consumer preview did not start at ${url}.`);
+    throw new ConsumerSmokeError(`The consumer preview did not start at ${url} (${lastFailure}).`);
 }
 
 /**
@@ -257,7 +265,7 @@ async function waitForServer(url, timeoutMs = 30_000) {
 async function boot() {
     const server = spawn(
         join(consumer, 'node_modules/.bin/vite'),
-        ['preview', '--port', String(PORT), '--strictPort'],
+        ['preview', '--host', HOST, '--port', String(PORT), '--strictPort'],
         {
             cwd: consumer,
             stdio: 'inherit',

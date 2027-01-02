@@ -60,6 +60,7 @@ jobs:
         name: Structure lint
         if: ${{ github.event_name != 'schedule' }}
         runs-on: ubuntu-latest
+        timeout-minutes: 15
 
         steps:
             -   name: Checkout
@@ -110,11 +111,17 @@ jobs:
     # ==========================================================================
     # Repo-specific: every other job resolves kernel imports to `src`, so this
     # one checks the packed tarball itself, then installs it into a clean
-    # consumer that typechecks, lints, builds and boots it.
+    # consumer that typechecks, lints, builds and boots it. The Playwright image
+    # carries Chromium's system libraries, which the runner would otherwise
+    # fetch from a mirror that at times stalls the job.
     package:
         name: Package
         if: ${{ github.event_name != 'schedule' }}
         runs-on: ubuntu-latest
+        timeout-minutes: 15
+        container:
+            image: mcr.microsoft.com/playwright:v1.66.1-resolute@sha256:07fc423d482c7c7f6d901f2f0ed3b1c8d091210f10d413a4ea03d8d3a24ec8d7
+            options: --user 1001
 
         steps:
             -   name: Checkout
@@ -134,8 +141,10 @@ jobs:
             -   name: Check the packed exports and types
                 run: npm run check:pkg
 
+            # A no-op while the image matches the lockfile; fetches the
+            # lockfile's browser when a Playwright bump lands ahead of it.
             -   name: Install Playwright browsers
-                run: npx playwright install --with-deps chromium
+                run: npx playwright install chromium
 
             -   name: Consumer smoke test
                 run: npm run test:consumer

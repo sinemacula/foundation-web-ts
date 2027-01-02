@@ -39,10 +39,17 @@ jobs:
     # JOB: END-TO-END (FIREFOX AND WEBKIT)
     # ==========================================================================
     # Repo-specific: the shared e2e job installs only Chromium, so the `@engine`
-    # specs run on Firefox and WebKit here against the same preview build.
+    # specs run on Firefox and WebKit here against the same preview build. The
+    # Playwright image carries the engines' system libraries, which the runner
+    # would otherwise fetch from a mirror that at times stalls the job.
     engines:
         name: End-to-end (Firefox, WebKit)
         runs-on: ubuntu-latest
+        timeout-minutes: 15
+        container:
+            image: mcr.microsoft.com/playwright:v1.66.1-resolute@sha256:07fc423d482c7c7f6d901f2f0ed3b1c8d091210f10d413a4ea03d8d3a24ec8d7
+            # Firefox refuses to start when HOME belongs to another user.
+            options: --user 1001
         permissions:
             contents: read
 
@@ -61,8 +68,10 @@ jobs:
             -   name: Install dependencies
                 run: npm ci
 
+            # A no-op while the image matches the lockfile; fetches the
+            # lockfile's browsers when a Playwright bump lands ahead of it.
             -   name: Install Playwright browsers
-                run: npx playwright install --with-deps firefox webkit
+                run: npx playwright install firefox webkit
 
             -   name: End-to-end tests
                 run: npm run test:e2e:engines
