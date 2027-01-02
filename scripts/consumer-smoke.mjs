@@ -234,20 +234,25 @@ document.documentElement.dataset['emptySurfaces'] = String(surfaces.filter(surfa
  */
 async function waitForServer(url, timeoutMs = 30_000) {
     const deadline = Date.now() + timeoutMs;
+    let lastFailure = 'no response';
 
     while (Date.now() < deadline) {
         try {
-            if ((await fetch(url)).ok) {
+            const response = await fetch(url);
+
+            if (response.ok) {
                 return;
             }
-        } catch {
-            // Not listening yet.
+
+            lastFailure = `HTTP ${response.status}`;
+        } catch (error) {
+            lastFailure = error.cause?.message ?? error.message;
         }
 
         await new Promise(resolveDelay => setTimeout(resolveDelay, 250));
     }
 
-    throw new ConsumerSmokeError(`The consumer preview did not start at ${url}.`);
+    throw new ConsumerSmokeError(`The consumer preview did not start at ${url} (${lastFailure}).`);
 }
 
 /**
