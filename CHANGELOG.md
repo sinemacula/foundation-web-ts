@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.9.0](https://github.com/sinemacula/foundation-web-ts/compare/v0.8.0...v0.9.0) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **query:** adopt TanStack Query for server state and remove useResource ([#241](https://github.com/sinemacula/foundation-web-ts/issues/241))
+
+### Features
+
+* **query:** adopt TanStack Query for server state and remove useResource ([#241](https://github.com/sinemacula/foundation-web-ts/issues/241)) ([3edacfd](https://github.com/sinemacula/foundation-web-ts/commit/3edacfda28d6757dc1430d6e604f97d383aa7b5a))
+
+
+### Bug Fixes
+
+* **deps:** patch the semver, css-what and domutils advisories ([#242](https://github.com/sinemacula/foundation-web-ts/issues/242)) ([215dae4](https://github.com/sinemacula/foundation-web-ts/commit/215dae4e977ce9e2d4c7abccca57dd119ed03b3e))
+
 ## [0.8.0](https://github.com/sinemacula/foundation-web-ts/compare/v0.7.0...v0.8.0) (2026-12-06)
 
 
