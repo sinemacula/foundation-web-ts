@@ -79,6 +79,16 @@
             "allowedVersions": "<23"
         },
         {
+            "description": "The Playwright image carries the browsers' system libraries, so it moves with the Playwright package. Its registry publishes no release timestamps, which would otherwise hold every update back.",
+            "matchManagers": ["github-actions"],
+            "matchDatasources": ["docker"],
+            "matchPackageNames": ["mcr.microsoft.com/playwright"],
+            "matchUpdateTypes": ["minor", "patch", "digest"],
+            "groupName": "build and test tooling",
+            "automerge": true,
+            "minimumReleaseAgeBehaviour": "timestamp-optional"
+        },
+        {
             "description": "Our own coding standards skip the stability window and stay one grouped PR across the npm package and the qlty source tag.",
             "matchPackageNames": [
                 "sinemacula/coding-standards",
