@@ -5,6 +5,7 @@
  * @copyright   2026 Sine Macula Limited
  */
 
+import type { QueryClient } from '@tanstack/vue-query';
 import type { Pinia } from 'pinia';
 import { createPinia } from 'pinia';
 import type { App, Component } from 'vue';
@@ -78,6 +79,9 @@ import type { ConnectivityWiring, UpdateMonitorWiring, WiredMonitors } from './w
 import { createConnectivityMonitor, wireMonitors } from './wire-monitors';
 import type { WebConnectivityMonitor } from '../connectivity/web-connectivity-monitor';
 import { CookieSupport } from '../cookies/cookie-support';
+import { createRemountableRoot } from './remountable-root';
+import type { QueryClientWiring, ServerState } from './wire-query-client';
+import { wireQueryClient } from './wire-query-client';
 import type { WiredObservability } from '@sinemacula/foundation/app/wire-observability';
 import { wireRouter } from './wire-router';
 
@@ -101,6 +105,7 @@ const BOOT_PHASES = [
     'observability',
     'register-modules',
     'http-client',
+    'query-client',
     'stores',
     'locale',
     'router',
@@ -394,6 +399,9 @@ export interface FoundationWebAppOptions<T extends FoundationConfig> {
     /** Opt-in realtime connection, installed before the modules boot, handed to them unconnected and disconnected on dispose. */
     readonly realtime?: (settings: DeepReadonly<T>) => RealtimeConnection;
 
+    /** The server-state query client: the kernel's, over optional default options, or the application's own. */
+    readonly query?: QueryClientWiring;
+
     /** State-only notification services. */
     readonly notifications?: FoundationWebNotificationOptions;
 
@@ -413,6 +421,9 @@ export interface FoundationWebServices<T extends object> {
 
     /** The installed HTTP client. */
     readonly http: HttpClient;
+
+    /** The installed server-state query client. */
+    readonly queryClient: QueryClient;
 
     /** The application storage adapter. */
     readonly storage: KeyValueStorage;
@@ -568,6 +579,9 @@ interface AppFoundation<T extends FoundationConfig> {
 
     /** The router history created at boot to preload the first page, or null. */
     readonly history: RouterHistory | null;
+
+    /** Re-creates the application's component tree. */
+    readonly remount: () => void;
 }
 
 /**
@@ -585,7 +599,8 @@ interface ModuleLayer {
 }
 
 /**
- * The router and realtime connection from the app-integration phases.
+ * The router, realtime connection and query client the app-integration phases
+ * hand to the modules.
  */
 interface AppIntegration {
     /** The wired application router. */
@@ -593,6 +608,9 @@ interface AppIntegration {
 
     /** The installed realtime connection, or null when none. */
     readonly realtime: RealtimeConnection | null;
+
+    /** The installed server-state query client. */
+    readonly queryClient: QueryClient;
 
     /** Settles once the first navigation shows a page or fails, or resolves the failure that aborted it. */
     readonly firstNavigation: Promise<NavigationFailure | null>;
@@ -648,8 +666,16 @@ export async function createFoundationWebApp<T extends FoundationConfig>(
 
         transportHints.attach(connectivity);
 
+        const serverState = startServerState(options, platform, foundation, connectivity, teardowns);
         const moduleLayer = await bootModuleLayer(options, foundation, teardowns);
-        const integration = await wireAppIntegration(options, platform, foundation, moduleLayer, teardowns);
+        const integration = await wireAppIntegration(
+            options,
+            platform,
+            foundation,
+            moduleLayer,
+            serverState,
+            teardowns,
+        );
         const monitors = wireReleaseMonitors(options, platform, runtimeUrl, foundation, connectivity, teardowns);
 
         return assembleApp(foundation, moduleLayer, integration, monitors, teardowns);
@@ -782,7 +808,8 @@ async function bootFoundation<T extends FoundationConfig>(
 
     recordPhase('application');
 
-    const app = createApp(options.root);
+    const root = createRemountableRoot(options.root);
+    const app = createApp(root.component);
     const pinia = options.pinia ?? createPinia();
 
     app.use(pinia);
@@ -820,6 +847,7 @@ async function bootFoundation<T extends FoundationConfig>(
         confirmService,
         locale,
         history: initialRoute?.history ?? null,
+        remount: root.remount,
     };
 }
 
@@ -999,6 +1027,7 @@ async function wireAppIntegration<T extends FoundationConfig>(
     platform: ResolvedPlatform,
     foundation: AppFoundation<T>,
     moduleLayer: ModuleLayer,
+    serverState: ServerState,
     teardowns: TeardownStack,
 ): Promise<AppIntegration> {
     const { settings, repository, storage, registry, app, pinia, observability, http } = foundation;
@@ -1046,11 +1075,13 @@ async function wireAppIntegration<T extends FoundationConfig>(
             config: repository,
             platform,
             realtime,
+            queryClient: serverState.client,
+            resetServerState: serverState.reset,
         },
         teardowns,
     );
 
-    return { router, realtime, firstNavigation: navigation.firstNavigation };
+    return { router, realtime, queryClient: serverState.client, firstNavigation: navigation.firstNavigation };
 }
 
 /**
@@ -1089,6 +1120,33 @@ function startNavigationErrors<T extends FoundationConfig>(
     });
 
     return navigation;
+}
+
+/**
+ * Install the server-state query client ahead of the module phases, so eager
+ * stores and module hooks can query, with queries following the connectivity
+ * monitor.
+ */
+function startServerState<T extends FoundationConfig>(
+    options: FoundationWebAppOptions<T>,
+    platform: ResolvedPlatform,
+    foundation: AppFoundation<T>,
+    connectivity: ConnectivityMonitor | null,
+    teardowns: TeardownStack,
+): ServerState {
+    recordPhase('query-client');
+
+    const { serverState, teardown } = wireQueryClient({
+        app: foundation.app,
+        wiring: options.query,
+        connectivity,
+        targetDocument: platform.targetDocument,
+        remount: foundation.remount,
+    });
+
+    teardowns.push(teardown);
+
+    return serverState;
 }
 
 /**
@@ -1173,6 +1231,7 @@ function buildServices<T extends FoundationConfig>(
     return {
         config: repository,
         http: foundation.http,
+        queryClient: integration.queryClient,
         storage,
         toasts: toastService,
         confirm: confirmService,

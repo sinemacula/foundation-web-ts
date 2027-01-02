@@ -5,6 +5,7 @@
  * @copyright   2026 Sine Macula Limited
  */
 
+import type { QueryClient } from '@tanstack/vue-query';
 import type { Pinia } from 'pinia';
 import type { App } from 'vue';
 import type { RouteRecordRaw, Router } from 'vue-router';
@@ -141,6 +142,12 @@ export interface ModuleBootContext {
 
     /** The application's realtime connection, installed but not connected, or null when none. */
     readonly realtime: RealtimeConnection | null;
+
+    /** The application's server-state query client. */
+    readonly queryClient: QueryClient;
+
+    /** Cancel and discard every query and mutation, re-creating the component tree when anything in it observes them. */
+    readonly resetServerState: () => void;
 }
 
 /**

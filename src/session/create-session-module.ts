@@ -125,6 +125,9 @@ export interface SessionModuleSettings<U extends SessionUser> {
     /** Connect the application's realtime connection while a session is held and disconnect it when the session ends. Default true; inert without a realtime connection. */
     readonly realtimeFollowsSession?: boolean;
 
+    /** Reset the server state whenever the session's identity changes, so nothing loaded for one signed-in person shows for the next; a rotation keeps it. Default true. */
+    readonly queriesFollowSession?: boolean;
+
     /** Identity fan-out to the reporting, analytics and feature-flag holders; per-channel overrides merge over the defaults, and false disables the fan-out entirely. */
     readonly identity?: false | SessionIdentityMapping<U>;
 }
@@ -274,6 +277,7 @@ export function createSessionModule(options: AnySessionModuleOptions = {}): Modu
                 proactiveRefresh: options.proactiveRefresh ?? true,
                 sessionLossRedirect: options.sessionLossRedirect ?? true,
                 realtimeFollowsSession: options.realtimeFollowsSession ?? true,
+                queriesFollowSession: options.queriesFollowSession ?? true,
                 identity: options.identity ?? {},
                 reportHydration,
                 random: Math.random,

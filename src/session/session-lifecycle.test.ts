@@ -1106,6 +1106,130 @@ describe('session lifecycle', () => {
         });
     });
 
+    describe('server state', () => {
+        /**
+         * Boot over a persisted session whose user has loaded.
+         */
+        async function signedIn(options: SessionModuleOptions = {}): Promise<SessionHarness> {
+            const target = await persisted(options);
+
+            await target.boot();
+            await vi.waitFor(() => {
+                expect(target.store().user).not.toBeNull();
+            });
+
+            return target;
+        }
+
+        it('keeps the server state through the boot', async () => {
+            const signedOut = harness();
+
+            await signedOut.boot();
+            await settle();
+
+            expect(signedOut.serverStateResets()).toBe(0);
+            expect((await signedIn()).serverStateResets()).toBe(0);
+        });
+
+        it('resets the server state when a session begins', async () => {
+            const target = harness();
+
+            await target.boot();
+
+            gateway.login.mockResolvedValueOnce({ kind: 'authenticated', tokens: tokens() });
+            gateway.currentUser.mockResolvedValueOnce(user());
+            await target.store().login({ email: 'a', password: 'b' });
+            await settle();
+
+            expect(target.serverStateResets()).toBe(1);
+        });
+
+        it('resets the server state when the session ends', async () => {
+            const target = await signedIn();
+
+            await target.store().logout();
+            await settle();
+
+            expect(target.store().isAuthenticated).toBe(false);
+            expect(target.serverStateResets()).toBe(1);
+        });
+
+        it('resets the server state when another tab signs a different person in', async () => {
+            const target = await signedIn();
+
+            gateway.currentUser.mockResolvedValue(user({ id: 'u2' }));
+            await target.win.persist(tokens({ accessToken: 'other-user' }), 2, 'lineage-elsewhere');
+            target.win.announce();
+
+            await vi.waitFor(() => {
+                expect(target.store().accessToken).toBe('other-user');
+            });
+            await settle();
+
+            expect(target.serverStateResets()).toBe(1);
+        });
+
+        it('resets the server state for a change persisted between the hydration and the listener', async () => {
+            const target = harness();
+
+            target.stores();
+            await sessionContext().ready();
+            await target.win.persist(tokens({ accessToken: 'during-boot' }), 3);
+            gateway.currentUser.mockResolvedValueOnce(user());
+
+            await target.boot();
+            await settle();
+
+            expect(target.store().accessToken).toBe('during-boot');
+            expect(target.serverStateResets()).toBe(1);
+        });
+
+        it('keeps the server state through a refresh', async () => {
+            const target = await signedIn();
+
+            gateway.refresh.mockResolvedValueOnce({ kind: 'refreshed', tokens: tokens({ accessToken: 'refreshed' }) });
+            await sessionContext().coordinator.refresh();
+            await settle();
+
+            expect(target.store().accessToken).toBe('refreshed');
+            expect(target.serverStateResets()).toBe(0);
+        });
+
+        it('keeps the server state when another tab rotates the session', async () => {
+            const target = await signedIn();
+
+            await target.win.persist(tokens({ accessToken: 'rotated' }), 2, LINEAGE);
+            target.win.announce();
+
+            await vi.waitFor(() => {
+                expect(target.store().accessToken).toBe('rotated');
+            });
+            await settle();
+
+            expect(target.serverStateResets()).toBe(0);
+        });
+
+        it('keeps the server state when it does not follow the session', async () => {
+            const target = await signedIn({ queriesFollowSession: false });
+
+            await target.store().logout();
+            await settle();
+
+            expect(target.serverStateResets()).toBe(0);
+        });
+
+        it('stops resetting the server state once torn down', async () => {
+            const target = await persisted();
+            const teardown = await target.boot();
+
+            teardown();
+            await target.store().clearLocal();
+            await settle();
+
+            expect(target.serverStateResets()).toBe(0);
+        });
+    });
+
     describe('realtime', () => {
         it('connects the realtime connection for a hydrated session', async () => {
             const connection = createRecordingConnection();

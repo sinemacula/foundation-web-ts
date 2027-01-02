@@ -24,6 +24,7 @@ import { installAnalytics, installApi, installFeatureFlags, installLogger, insta
 import { COOKIE_SUPPORT } from '../../composables/use-cookies-accepted';
 import type { CookieSupport } from '../../cookies/cookie-support';
 import { createApplicationI18n } from '../../i18n/application-i18n';
+import { createQueryClient } from '../../query/query-client';
 import type { ModuleDefinition, ModuleTeardown, ResolvedPlatform, ScheduleTask } from '../../module/module';
 import { scheduleOnTimers } from '../../module/module';
 import { registerModules } from '../../module/module-registry';
@@ -145,6 +146,9 @@ export interface SessionHarness {
 
     /** Run the module's boot phase. */
     readonly boot: () => Promise<ModuleTeardown>;
+
+    /** How many times the module has reset the server state. */
+    readonly serverStateResets: () => number;
 }
 
 /** Seams the harness is built over. */
@@ -432,6 +436,9 @@ export function createSessionHarness(module: ModuleDefinition, setup: HarnessSet
         platform,
     });
     const pushes: RouteLocationRaw[] = [];
+
+    let serverStateResets = 0;
+
     const router = {
         currentRoute: { value: { fullPath: setup.fullPath ?? '/dashboard' } },
         push: (to: RouteLocationRaw): Promise<void> => {
@@ -473,11 +480,16 @@ export function createSessionHarness(module: ModuleDefinition, setup: HarnessSet
                 config: new ConfigRepository({}),
                 platform,
                 realtime: setup.realtime ?? null,
+                queryClient: createQueryClient(),
+                resetServerState: () => {
+                    serverStateResets += 1;
+                },
             });
 
             expect(teardown).toBeTypeOf('function');
 
             return teardown as ModuleTeardown;
         },
+        serverStateResets: () => serverStateResets,
     };
 }

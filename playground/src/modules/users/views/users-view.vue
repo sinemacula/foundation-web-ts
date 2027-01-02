@@ -48,7 +48,7 @@ function ariaSortFor(column: string): 'ascending' | 'descending' | 'none' {
             class="users-view__search"
         />
 
-        <template v-if="!usersList.hasLoaded.value && usersList.isLoading.value">
+        <template v-if="usersList.isPending.value">
             <p class="users-view__state">{{ t('common.states.loading') }}</p>
         </template>
 
@@ -94,7 +94,7 @@ function ariaSortFor(column: string): 'ascending' | 'descending' | 'none' {
             <footer class="users-view__pagination">
                 <SmButton
                     variant="ghost"
-                    :disabled="usersList.page.value <= 1 || usersList.isLoading.value"
+                    :disabled="usersList.page.value <= 1 || usersList.isFetching.value"
                     @click="usersList.previous"
                 >
                     {{ t('users.index.actions.previousPage') }}
