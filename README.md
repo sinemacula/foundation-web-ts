@@ -38,7 +38,7 @@ adapters and services below.
 | `src/i18n/`          | Locale, time-zone and format preferences, vue-i18n with zoned named formats, calendar dates, document-title sync      | `LocaleSwitcher` (service)        | runtime   |
 | `src/module/`        | The feature-module contract and the registry that validates, orders, boots and collects messages from modules         | `ModuleDefinition` (contract)     | type-only |
 | `src/notifications/` | Toast and confirm-dialog services - state and lifecycle only; rendering stays app-side                                | `ToastService` / `ConfirmService` | runtime   |
-| `src/query/`         | List-query, resource and API-query composables over the foundation `ApiQuery` and `ResourceClient`                    | `ResourceClient` (service)        | runtime   |
+| `src/query/`         | The server-state query client's defaults, and list-query and API-query composables over the foundation `ApiQuery`     | `ResourceClient` (service)        | runtime   |
 | `src/realtime/`      | The EventSource adapter of the foundation realtime port (the WebSocket adapter ships in foundation)                   | `RealtimeConnection`              | no        |
 | `src/reporting/`     | Global error handlers feeding the foundation error reporter, and the references users quote                           | `ErrorReporter`                   | type-only |
 | `src/router/`        | Vue Router binding: router factory, route meta, middleware, chunk recovery, navigation errors, progress               | `RouteMiddleware` (contract)      | runtime   |
@@ -51,12 +51,12 @@ adapters and services below.
 ## Installation
 
 ```bash
-npm install @sinemacula/foundation-web vue vue-router vue-i18n pinia
+npm install @sinemacula/foundation-web vue vue-router vue-i18n pinia @tanstack/vue-query
 ```
 
-`vue`, `vue-router`, `vue-i18n` and `pinia` are peer dependencies. The `exports` map resolves to the compiled `dist/`
-and the `prepare` script builds it, so a git dependency (`github:sinemacula/foundation-web-ts#<ref>`) installs the same
-output as the registry tarball.
+`vue`, `vue-router`, `vue-i18n`, `pinia` and `@tanstack/vue-query` are peer dependencies. The `exports` map resolves to
+the compiled `dist/` and the `prepare` script builds it, so a git dependency (`github:sinemacula/foundation-web-ts#<ref>`)
+installs the same output as the registry tarball.
 
 There is no barrel: import each module by its subpath. The `exports` map is the public surface; anything unlisted is
 internal.
@@ -89,9 +89,9 @@ An application is composed of feature modules. A module is a plain object satisf
 `guards` run in registry order, and instances may be created at module-definition time provided they defer all store
 and service access to `handle()`. A `stores` entry is `(pinia) => { $dispose() }` - a `defineStore` hook fits
 directly - instantiated after pinia and storage install and before i18n and the router. `boot` receives the full
-runtime context (app, router, pinia, i18n, http, storage, config, platform seams and the realtime connection, or
-null). `fallback` may be declared by at most one module, and keeping the catch-all last within that module's own
-`routes` array remains the module's responsibility.
+runtime context (app, router, pinia, i18n, http, storage, config, platform seams, the realtime connection or null,
+and the query client with `resetServerState`). `fallback` may be declared by at most one module, and keeping the
+catch-all last within that module's own `routes` array remains the module's responsibility.
 
 The registry validates the list and fixes the effective order: declaration order, with the (at most one) `fallback`
 module moved last. A duplicated name throws a `ModuleRegistryError` listing every duplicate; more than one fallback
@@ -156,6 +156,7 @@ Top-level: `root` (the component mounted by `start()`), `modules` (the explicit 
 |---------------------|-----------------------------------------------------------------------------------------------------------------------------------|
 | `config`            | `createEnvironment` + `define` + `runtimeUrl` - environment construction and the frozen tree                                      |
 | `http`              | `interceptors`, `onResponseError`, `unexpectedErrorToastKey`, `client` - the HTTP client build                                    |
+| `query`             | `defaultOptions` merged over the kernel's, or the application's own `client` - see [Server state](#server-state)                  |
 | `i18n`              | `sharedLoaders`, `formats`, `localeStorageKey`, `duplicateNamespaceStrategy`, `loadFallbackMessages`, `locales`, `moduleMessages` |
 | `router`            | `preloadInitialRoute` - load the first page's lazy components during the boot                                                     |
 | `colorScheme`       | `defaultPreference` (default `system`), `storageKey` (default `theme`), `themeColors` for `theme-color`                           |
@@ -429,7 +430,8 @@ and `i18n`, the frozen `config` tree, typed references to every installed servic
 
 `dispose()` idempotently unmounts the root and tears down everything the boot installed, in reverse: the monitors,
 module boot teardowns, realtime disconnect, the page-tracking, global-error-handling, navigation-error and title-sync
-uninstalls, the router history, store disposals, pending toasts and finally the time-zone and colour-scheme listeners.
+uninstalls, the router history, store disposals, the query client, pending toasts and finally the time-zone and
+colour-scheme listeners.
 Every step runs even when one throws, and `dispose()` then rethrows the failure. Service holders are left installed;
 `resetFoundationWebServices()` clears them between tests and before booting a replacement application.
 
@@ -462,6 +464,60 @@ guarantees happens before mount:
 `playground/src/services/config.ts`) and every other accessor is used as-is. `resetFoundationWebServices()` clears every
 holder between tests.
 
+### Server state
+
+Data the server owns lives in the TanStack Query cache, never in Pinia, which keeps client state such as the session
+and preferences. The kernel builds one `QueryClient`, provides it to components (`useQueryClient()`), hands it to
+modules as `context.queryClient` and exposes it as `app.services.queryClient`; `dispose()` cancels, clears and unmounts
+it. `query.defaultOptions` merges per section over the kernel's defaults, and `query.client` installs the application's
+own client instead, which the kernel still mounts, resets and clears.
+
+- Neither queries nor mutations retry; retrying belongs to the HTTP client.
+- `staleTime` is 30 seconds: a page revisited within that shows its cached data without a request, and older data
+  shows while it refetches. Regaining focus and coming back online refetch only stale queries.
+- A failed request is reported, and toasted when `http.unexpectedErrorToastKey` is set, once, by the HTTP client's
+  response-error handler; the query cache adds no handlers of its own, so a failed background refetch toasts like any
+  other failed request. Handle a failure in place with `notifyOnError: false` on the request.
+- Queries follow `monitors.connectivity`: while offline they wait without requesting (`isPaused`) and fetch once
+  recovery is confirmed. Without the monitor they count as online. Focus follows the visibility of
+  `platform.targetDocument`. The online and focus state is shared by the page, so run one application per page.
+
+Put everything a request depends on in its key, including `useListQuery`'s `parameters` (never the `ApiQuery`
+itself, which does not hash by value), and pass the `signal` so a request the component leaves or replaces is aborted:
+
+```ts
+import { api } from '@sinemacula/foundation-web/app/services';
+import { useListQuery } from '@sinemacula/foundation-web/query/use-list-query';
+import { ResourceClient } from '@sinemacula/foundation/query/resource-client';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/vue-query';
+
+const list = useListQuery(userList);
+const users = new ResourceClient({ client: api(), path: 'users', map: mapUser });
+
+const page = useQuery({
+    queryKey: ['users', 'list', list.parameters] as const,
+    queryFn: ({ queryKey: [, , query], signal }) => users.list(undefined, { query, signal }),
+    placeholderData: keepPreviousData,
+});
+
+const queryClient = useQueryClient();
+const rename = useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) => users.update(id, { name }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['users'] }),
+});
+```
+
+With the session module, `queriesFollowSession` (default true) resets the server state whenever the session's
+identity changes: at sign-in, at sign-out and when a different session replaces it, in this tab or another, but not
+when its tokens refresh. The reset cancels every request in flight and discards every query and mutation; when a
+component observes a query or a mutation is held, it also re-creates the root component tree, so nothing keeps showing
+data loaded for the previous identity, and every component's local state starts afresh with it. Observers outside
+components, such as a store's, are not re-created. Mutations cannot be cancelled: one started before the reset still
+runs and its callbacks still fire, and its request carries the credentials held when it goes out, which after a change
+of identity are the next identity's, however synchronous the mutation's own code. Refresh the cache from a mutation's
+callbacks by invalidating rather than writing data into it. A page that needs a session re-runs its queries on sign-out
+until the redirect lands, so enable such queries only while authenticated.
+
 ### Session module
 
 `createSessionModule` (`src/session/create-session-module.ts`) returns a plain `ModuleDefinition`: session support is
@@ -488,8 +544,8 @@ refresh token so the server can supersede that session.
 Every option defaults to the reference application's behaviour: `name` (`session`), `storeId` (`auth`), `api` (the
 foundation default gateway on the platform clock; required when the application declares its own user type),
 `storageKeys`, `routes`, `persistence`, `exchangeLock`, `refreshSkewMs` (60 seconds), `deviceOs` (`WEB`), `generateUuid`
-(`crypto.randomUUID()`), the `crossTabSync`/`proactiveRefresh`/`sessionLossRedirect`/`realtimeFollowsSession` toggles
-(all true) and `identity` (per-channel mappings, or `false` to disable).
+(`crypto.randomUUID()`), the `crossTabSync`/`proactiveRefresh`/`sessionLossRedirect`/`realtimeFollowsSession`/
+`queriesFollowSession` toggles (all true) and `identity` (per-channel mappings, or `false` to disable).
 
 The session persists as one revisioned snapshot, `{ revision, session: { lineage, tokens } }`, in a single IndexedDB
 record (database `<key>`, object store `session`, record `snapshot`) through `IndexedDbSessionRecordStore` and the
@@ -614,7 +670,7 @@ an inline string.
 ## Requirements
 
 - Node.js 22+
-- Vue 3.5+, Vue Router 4+, vue-i18n 11+ and Pinia 3+ (peers)
+- Vue 3.5+, Vue Router 4+, vue-i18n 11+, Pinia 3+ and TanStack Query for Vue 5 (peers)
 - ESLint 9+, typescript-eslint 8, `@typescript-eslint/utils` 8 and vue-eslint-parser 10+, only for the ESLint preset
   (optional peers)
 

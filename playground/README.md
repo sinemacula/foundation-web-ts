@@ -146,13 +146,16 @@ stub the network at the browser boundary (`e2e/support/api-mock.ts`).
 
 ## Size budgets
 
-Budgets are defined in this workspace's `package.json` and measured over the built output, so run
-`npm run build` first:
+Budgets are defined in this workspace's `.size-limit.mjs` and measured over the built output, so run
+`npm run build` before `npm run size`. The first-paint set is read from the built `index.html`:
 
 | Budget                 | Limit  |
 |------------------------|--------|
+| first-paint js (gzip)  | 100 KB |
+| first-paint css (gzip) | 3 KB   |
+| login route js (gzip)  | 40 KB  |
 | application js (gzip)  | 150 KB |
-| application css (gzip) | 25 KB  |
+| application css (gzip) | 6 KB   |
 
 ## Deployment
 

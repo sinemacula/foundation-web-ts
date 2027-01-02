@@ -31,6 +31,7 @@
             "matchDepTypes": ["dependencies", "devDependencies"],
             "matchPackageNames": [
                 "vue",
+                "@tanstack/vue-query",
                 "vue-router",
                 "vue-i18n",
                 "pinia",

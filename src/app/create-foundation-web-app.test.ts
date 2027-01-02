@@ -5,6 +5,7 @@
  * @copyright   2026 Sine Macula Limited
  */
 
+import { QueryClient, onlineManager, useQuery, useQueryClient } from '@tanstack/vue-query';
 import type { Pinia } from 'pinia';
 import { createPinia, defineStore } from 'pinia';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -146,6 +147,7 @@ const BOOT_PHASE_ORDER = [
     'observability',
     'register-modules',
     'http-client',
+    'query-client',
     'stores',
     'locale',
     'router',
@@ -157,6 +159,31 @@ const BOOT_PHASE_ORDER = [
 ] as const;
 
 const EmptyComponent = defineComponent({ render: () => null });
+
+/**
+ * Build a component that reads the items query through the application's HTTP
+ * client, rendering the query's status.
+ */
+function itemsReader(): ReturnType<typeof defineComponent> {
+    return defineComponent({
+        setup() {
+            const items = useQuery({
+                queryKey: ['items'],
+                queryFn: ({ signal }) => api().get<unknown>('items', { signal }),
+            });
+
+            return () => h('p', { class: 'items' }, items.status.value);
+        },
+    });
+}
+
+/**
+ * Count the item requests a fetch spy has sent.
+ */
+function itemRequests(fetchFn: ReturnType<typeof makeFetch>): number {
+    return fetchFn.mock.calls.filter(([input, init]) => String(input).includes('/items') && init?.method === 'GET')
+        .length;
+}
 
 /**
  * Build a string record from pairs, keeping non-camelCase environment keys out
@@ -792,6 +819,7 @@ describe('createFoundationWebApp', () => {
             expect(contexts[0]?.config).toBe(app.services.config);
             expect(contexts[0]?.platform.clock).toBe(seams.clock);
             expect(contexts[0]?.realtime).toBeNull();
+            expect(contexts[0]?.queryClient).toBe(app.services.queryClient);
 
             app.dispose();
         });
@@ -2420,6 +2448,7 @@ describe('createFoundationWebApp', () => {
             recordStep(order, 'confirm.cancelAll', confirmService, 'cancelAll');
             recordStep(order, 'time-zone', app.services.timeZone, 'dispose');
             recordStep(order, 'color-scheme', app.services.colorScheme, 'dispose');
+            recordStep(order, 'query-client', app.services.queryClient, 'unmount');
 
             app.dispose();
 
@@ -2437,6 +2466,7 @@ describe('createFoundationWebApp', () => {
                 'history.destroy',
                 'dispose:store-2',
                 'dispose:store-1',
+                'query-client',
                 'connectivity.stop',
                 'confirm.cancelAll',
                 'toasts.clear',
@@ -2447,7 +2477,7 @@ describe('createFoundationWebApp', () => {
 
             app.dispose();
 
-            expect(order).toHaveLength(18);
+            expect(order).toHaveLength(19);
         });
 
         it('no longer recovers chunk failures once disposed', async () => {
@@ -3331,11 +3361,274 @@ describe('createFoundationWebApp', () => {
             app.dispose();
         });
 
+        it('holds queries while offline and fetches them once recovery is confirmed', async () => {
+            vi.useFakeTimers();
+
+            try {
+                const seams = connectivitySeams(false);
+                const app = await bootApp({ root: itemsReader(), platform: seams });
+                const host = seams.targetDocument.createElement('div');
+
+                await app.start(host);
+                await vi.advanceTimersByTimeAsync(0);
+
+                expect(itemRequests(seams.fetchFn)).toBe(0);
+
+                seams.targetWindow.dispatchToListeners('online', new Event('online'));
+                await vi.advanceTimersByTimeAsync(6_500);
+
+                expect(itemRequests(seams.fetchFn)).toBe(1);
+                expect(host.textContent).toBe('success');
+
+                app.dispose();
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('refetches stale queries once reconnection is confirmed, and fresh ones not at all', async () => {
+            vi.useFakeTimers();
+
+            try {
+                const seams = connectivitySeams(true);
+                const serve = seams.fetchFn.getMockImplementation();
+                let reachable = true;
+
+                seams.fetchFn.mockImplementation((input, init) =>
+                    init?.method === 'HEAD' && !reachable
+                        ? Promise.reject(new TypeError('Failed to fetch'))
+                        : (serve as NonNullable<typeof serve>)(input, init),
+                );
+
+                const app = await bootApp({ root: itemsReader(), platform: seams });
+
+                /**
+                 * Make the site reachable or not and wait for the monitor to
+                 * confirm it.
+                 */
+                const connect = async (next: boolean): Promise<void> => {
+                    reachable = next;
+                    seams.targetWindow.dispatchToListeners(
+                        next ? 'online' : 'offline',
+                        new Event(next ? 'online' : 'offline'),
+                    );
+                    await vi.advanceTimersByTimeAsync(6_500);
+
+                    expect(app.monitors.connectivity?.online).toBe(next);
+                };
+
+                await app.start(seams.targetDocument.createElement('div'));
+                await vi.advanceTimersByTimeAsync(0);
+
+                expect(itemRequests(seams.fetchFn)).toBe(1);
+
+                await connect(false);
+                await connect(true);
+
+                expect(itemRequests(seams.fetchFn)).toBe(1);
+
+                await connect(false);
+                await vi.advanceTimersByTimeAsync(30_000);
+                await connect(true);
+
+                expect(itemRequests(seams.fetchFn)).toBe(2);
+
+                app.dispose();
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
         it('provides nothing when connectivity monitoring is disabled', async () => {
             const app = await bootApp({ monitors: { connectivity: { enabled: false } } });
 
             expect(app.monitors.connectivity).toBeNull();
             expect(app.app.runWithContext(() => inject(CONNECTIVITY_MONITOR, null))).toBeNull();
+
+            app.dispose();
+        });
+    });
+
+    describe('server state', () => {
+        it('makes one request for every component reading the same query', async () => {
+            const seams = makeSeams();
+            const Reader = itemsReader();
+            const app = await bootApp({
+                root: defineComponent({ render: () => [h(Reader), h(Reader)] }),
+                platform: seams,
+            });
+            const host = seams.targetDocument.createElement('div');
+
+            await app.start(host);
+            await vi.waitFor(() => {
+                expect(host.textContent).toBe('successsuccess');
+            });
+
+            expect(itemRequests(seams.fetchFn)).toBe(1);
+
+            app.dispose();
+        });
+
+        it('reports a failed request once', async () => {
+            const reporter = new NullErrorReporter();
+            const captureSpy = vi.spyOn(reporter, 'captureError');
+            const seams = makeSeams(makeFetch({}, () => jsonResponse({ message: 'boom' }, 500)));
+            const app = await bootApp({
+                root: itemsReader(),
+                observability: { reporter: () => reporter },
+                platform: seams,
+            });
+            const host = seams.targetDocument.createElement('div');
+
+            await app.start(host);
+            await vi.waitFor(() => {
+                expect(host.textContent).toBe('error');
+            });
+
+            expect(captureSpy).toHaveBeenCalledTimes(1);
+            expect(captureSpy).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ source: 'http' }));
+
+            app.dispose();
+        });
+
+        it('provides the query client to components', async () => {
+            const seen: QueryClient[] = [];
+            const app = await bootApp({
+                root: defineComponent({
+                    setup() {
+                        seen.push(useQueryClient());
+
+                        return () => null;
+                    },
+                }),
+            });
+
+            await app.start(document.createElement('div'));
+
+            expect(seen).toStrictEqual([app.services.queryClient]);
+
+            app.dispose();
+        });
+
+        it('builds the query client over the given default options', async () => {
+            const app = await bootApp({ query: { defaultOptions: { queries: { staleTime: 0 } } } });
+
+            expect(app.services.queryClient.getDefaultOptions().queries).toEqual({ retry: false, staleTime: 0 });
+
+            app.dispose();
+        });
+
+        it('installs, clears and unmounts the application query client', async () => {
+            const client = new QueryClient();
+            const clear = vi.spyOn(client, 'clear');
+            const unmount = vi.spyOn(client, 'unmount');
+            const app = await bootApp({ query: { client } });
+
+            expect(app.services.queryClient).toBe(client);
+
+            app.dispose();
+
+            expect(clear).toHaveBeenCalledTimes(1);
+            expect(unmount).toHaveBeenCalledTimes(1);
+        });
+
+        it('releases the query client when a later phase fails', async () => {
+            const client = new QueryClient();
+            const unmount = vi.spyOn(client, 'unmount');
+
+            await expect(
+                bootApp({
+                    query: { client },
+                    modules: [homeModule({ boot: () => Promise.reject(new Error('boom')) })],
+                }),
+            ).rejects.toBeInstanceOf(FoundationWebBootError);
+
+            expect(unmount).toHaveBeenCalledTimes(1);
+        });
+
+        it('leaves the page online once disposed', async () => {
+            const app = await bootApp({ platform: { ...makeSeams(), targetWindow: makeWindow(['en-US'], false) } });
+
+            expect(onlineManager.isOnline()).toBe(false);
+
+            app.dispose();
+
+            expect(onlineManager.isOnline()).toBe(true);
+        });
+
+        it('re-creates the observed component tree when a module resets the server state', async () => {
+            const seams = makeSeams();
+            const setups: number[] = [];
+            const contexts: ModuleBootContext[] = [];
+            const Reader = itemsReader();
+            const app = await bootApp({
+                root: defineComponent({
+                    setup() {
+                        setups.push(setups.length);
+
+                        return () => h(Reader);
+                    },
+                }),
+                modules: [
+                    homeModule({
+                        boot: context => {
+                            contexts.push(context);
+
+                            return undefined;
+                        },
+                    }),
+                ],
+                platform: seams,
+            });
+            const host = seams.targetDocument.createElement('div');
+
+            await app.start(host);
+            await vi.waitFor(() => {
+                expect(host.textContent).toBe('success');
+            });
+
+            contexts[0]?.resetServerState();
+            await nextTick();
+
+            expect(setups).toEqual([0, 1]);
+
+            await vi.waitFor(() => {
+                expect(itemRequests(seams.fetchFn)).toBe(2);
+            });
+
+            app.dispose();
+        });
+
+        it('keeps the component tree when a reset finds nothing observed', async () => {
+            const setups: number[] = [];
+            const contexts: ModuleBootContext[] = [];
+            const app = await bootApp({
+                root: defineComponent({
+                    setup() {
+                        setups.push(setups.length);
+
+                        return () => null;
+                    },
+                }),
+                modules: [
+                    homeModule({
+                        boot: context => {
+                            contexts.push(context);
+
+                            return undefined;
+                        },
+                    }),
+                ],
+            });
+
+            await app.start(document.createElement('div'));
+            app.services.queryClient.setQueryData(['items'], []);
+
+            contexts[0]?.resetServerState();
+            await nextTick();
+
+            expect(setups).toEqual([0]);
+            expect(app.services.queryClient.getQueryData(['items'])).toBeUndefined();
 
             app.dispose();
         });

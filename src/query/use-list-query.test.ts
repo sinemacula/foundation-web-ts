@@ -921,6 +921,41 @@ describe('useListQuery', () => {
 
             expect(parameters.value['filters']).not.toBe(before);
         });
+
+        it.each([
+            [
+                'setting a filter to its current value',
+                (list: SharedListQuery): void => list.setFilter('status', 'active'),
+            ],
+            ['setting a filter to an equal array', (list: SharedListQuery): void => list.setFilter('ids', [1, 2])],
+            ['adding trailing whitespace to the search', (list: SharedListQuery): void => list.search('alice ')],
+            ['re-applying the default sort', (list: SharedListQuery): void => list.sortBy('name', 'asc')],
+        ])('keeps the same query, parameters and page when %s', (_, change) => {
+            const list = useListQuery(sharedDefinition);
+
+            list.setFilter('status', 'active');
+            list.setFilter('ids', [1, 2]);
+            list.search('alice');
+            list.goTo(3);
+
+            const query = list.query.value;
+            const parameters = list.parameters.value;
+
+            change(list);
+
+            expect(list.query.value).toBe(query);
+            expect(list.parameters.value).toBe(parameters);
+            expect(list.page.value).toBe(3);
+        });
+
+        it('keeps the same query when reset leaves it at its defaults', () => {
+            const list = useListQuery(sharedDefinition);
+            const query = list.query.value;
+
+            list.reset();
+
+            expect(list.query.value).toBe(query);
+        });
     });
 
     describe('custom filter', () => {

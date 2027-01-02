@@ -61,6 +61,9 @@ export interface SessionLifecycleOptions {
     /** Whether the realtime connection follows the session. */
     readonly realtimeFollowsSession: boolean;
 
+    /** Whether the server state resets when the session's identity changes. */
+    readonly queriesFollowSession: boolean;
+
     /** The caller's identity mapping, or false to disable the fan-out. */
     readonly identity: false | SessionIdentityMapping<SessionUser>;
 
@@ -114,6 +117,10 @@ export async function bootSessionLifecycle(
 
     let disposed = false;
 
+    if (options.queriesFollowSession) {
+        teardowns.push(wireServerStateReset(store, context.resetServerState));
+    }
+
     /**
      * Load the held session's user; until torn down, a session whose user
      * cannot be loaded no longer vouches for the identity fanned out.
@@ -159,6 +166,19 @@ export async function bootSessionLifecycle(
             teardown();
         }
     };
+}
+
+/**
+ * Reset the server state whenever the session's identity changes, at sign-in,
+ * sign-out or a change of person in any tab, but not on a rotation.
+ */
+function wireServerStateReset(store: SessionStore, reset: () => void): ModuleTeardown {
+    return watch(
+        () => store.sessionIdentity(),
+        () => {
+            reset();
+        },
+    );
 }
 
 /**

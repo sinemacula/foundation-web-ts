@@ -1,17 +1,19 @@
 /**
- * Users list screen state over the list query, users client and resource.
+ * Users list screen state over the list query and a users query.
  *
  * @author      Ben Carey <bdmc@sinemacula.co.uk>
  * @copyright   2026 Sine Macula Limited
  */
 
-import type { ApiQuery } from '@sinemacula/foundation/query/api-query';
+import type { QueryParameters } from '@sinemacula/foundation/http/http-client';
+import type { ResourceClient } from '@sinemacula/foundation/query/resource-client';
 import type { ListResult, PaginationMeta } from '@sinemacula/foundation/query/envelope';
 import type { SortDefault } from '@sinemacula/foundation/query/list-query-definition';
 import { useListQuery } from '@sinemacula/foundation-web/query/use-list-query';
-import { useResource } from '@sinemacula/foundation-web/query/use-resource';
+import type { UseQueryReturnType } from '@tanstack/vue-query';
+import { keepPreviousData, useQuery } from '@tanstack/vue-query';
 import type { ComputedRef, Ref } from 'vue';
-import { computed, onScopeDispose, ref, toRaw, watch } from 'vue';
+import { computed, onScopeDispose, ref, watch } from 'vue';
 
 import { api } from '@/services/api';
 
@@ -26,23 +28,23 @@ const SEARCH_DEBOUNCE_MS = 300;
  * Reactive state and controls for the users list screen.
  */
 export interface UsersList {
-    /** The current page of mapped user rows. */
+    /** The rows of the page on screen. */
     readonly rows: ComputedRef<readonly UserListItem[]>;
 
-    /** Pagination metadata for the current page, or null before the first response. */
+    /** Pagination metadata for the page on screen, or null before the first response. */
     readonly meta: ComputedRef<PaginationMeta | null>;
 
     /** The number of the last page, or null before the first response or when the list does not report a total. */
     readonly lastPage: ComputedRef<number | null>;
 
-    /** True while the latest request is in flight. */
-    readonly isLoading: Ref<boolean>;
+    /** True while there is no page to show yet, including while waiting to come back online. */
+    readonly isPending: Ref<boolean>;
 
-    /** True once a request has resolved successfully at least once. */
-    readonly hasLoaded: ComputedRef<boolean>;
+    /** True while a request is in flight. */
+    readonly isFetching: Ref<boolean>;
 
-    /** Whatever the latest request threw, or null when none. */
-    readonly error: Ref<unknown>;
+    /** What the latest request failed with when there is no page to show, or null. */
+    readonly error: ComputedRef<unknown>;
 
     /** Two-way bound search field value; debounces into the list query. */
     readonly searchInput: Ref<string>;
@@ -66,7 +68,7 @@ export interface UsersList {
     /** The current 1-based page number. */
     readonly page: ComputedRef<number>;
 
-    /** True when the current query's page has settled and `meta` does not report it as the last. */
+    /** True when the page on screen is the one asked for and `meta` does not report it as the last. */
     readonly hasNextPage: ComputedRef<boolean>;
 
     /**
@@ -83,6 +85,17 @@ export interface UsersList {
      * Re-run the current request.
      */
     refetch(): Promise<void>;
+}
+
+/**
+ * A page of users and the parameters it was fetched with.
+ */
+interface UsersPage {
+    /** The query parameters the page was fetched with. */
+    readonly parameters: QueryParameters;
+
+    /** The mapped page of users. */
+    readonly result: ListResult<UserListItem>;
 }
 
 /**
@@ -103,38 +116,52 @@ function useSearchDebounce(commit: (term: string) => void, initial: string): Ref
 }
 
 /**
- * A settled page of users and the query it was fetched with.
+ * Whether two flat query-parameter records hold the same values.
  */
-interface UsersPage {
-    /** The query the page was fetched with. */
-    readonly query: ApiQuery;
+function isEqualParameters(left: QueryParameters, right: QueryParameters): boolean {
+    const keys = Object.keys(left);
 
-    /** The mapped page of users. */
-    readonly result: ListResult<UserListItem>;
+    return keys.length === Object.keys(right).length && keys.every(key => left[key] === right[key]);
 }
 
 /**
- * Build the reactive state and controls for the users list screen.
+ * Query the page of users `parameters` asks for, keeping the previous page on
+ * screen while it loads.
+ */
+function useUsersPage(
+    client: ResourceClient<UserListItem>,
+    parameters: ComputedRef<QueryParameters>,
+): UseQueryReturnType<UsersPage, Error> {
+    return useQuery({
+        queryKey: ['users', 'list', parameters] as const,
+        queryFn: async ({ queryKey: [, , query], signal }): Promise<UsersPage> => ({
+            parameters: query,
+            result: await client.list(undefined, { query, signal }),
+        }),
+        placeholderData: keepPreviousData,
+    });
+}
+
+/**
+ * Build the reactive state and controls for the users list screen, loading each
+ * page through the query cache and keeping the previous page on screen while
+ * the next loads.
  */
 export function useUsersList(): UsersList {
     const list = useListQuery(userList);
-    const client = createUsersClient(api());
+    const users = useUsersPage(createUsersClient(api()), list.parameters);
 
-    const resource = useResource<UsersPage>({
-        fetcher: async signal => {
-            const query = list.query.value;
-
-            return { query, result: await client.list(query, { signal }) };
-        },
-        watch: list.parameters,
-    });
-
-    const rows = computed<readonly UserListItem[]>(() => resource.data.value?.result.items ?? []);
-    const meta = computed<PaginationMeta | null>(() => resource.data.value?.result.meta ?? null);
+    const rows = computed<readonly UserListItem[]>(() => users.data.value?.result.items ?? []);
+    const meta = computed<PaginationMeta | null>(() => users.data.value?.result.meta ?? null);
+    const error = computed<unknown>(() => (users.data.value === undefined ? users.error.value : null));
     const hasNextPage = computed<boolean>(() => {
-        const settled = resource.data.value;
+        const shown = users.data.value;
 
-        return settled !== null && toRaw(settled.query) === list.query.value && settled.result.meta?.hasMore !== false;
+        return (
+            shown !== undefined &&
+            isEqualParameters(shown.parameters, list.parameters.value) &&
+            shown.result.meta?.hasMore !== false
+        );
     });
     const lastPage = computed<number | null>(() =>
         meta.value?.mode === 'length-aware' ? Math.max(1, Math.ceil(meta.value.total / USERS_PAGE_SIZE)) : null,
@@ -145,9 +172,9 @@ export function useUsersList(): UsersList {
         rows,
         meta,
         lastPage,
-        isLoading: resource.isLoading,
-        hasLoaded: resource.hasLoaded,
-        error: resource.error,
+        isPending: users.isPending,
+        isFetching: users.isFetching,
+        error,
         searchInput,
         searchTerm: list.searchTerm,
         search: list.search,
@@ -161,6 +188,8 @@ export function useUsersList(): UsersList {
             }
         },
         previous: list.previous,
-        refetch: resource.refetch,
+        refetch: async (): Promise<void> => {
+            await users.refetch();
+        },
     };
 }
