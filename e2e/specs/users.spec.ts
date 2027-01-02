@@ -9,6 +9,8 @@ import { expect, test } from '../fixtures/app';
 import { SEEDED_SESSION } from '../support/api-mock';
 
 const ERROR_COPY = 'Something went wrong. Please try again.';
+const EMAIL = 'e2e@example.com';
+const PASSWORD = 'correct-horse-battery';
 
 test.describe('users list', () => {
     test.use({ seededSession: SEEDED_SESSION });
@@ -29,6 +31,27 @@ test.describe('users list', () => {
         await expect(usersPage.rows).toHaveCount(2);
         expect(api.requestsTo('/users').map(request => request.authorization)).toEqual([
             `Bearer ${SEEDED_SESSION.accessToken}`,
+        ]);
+    });
+
+    test('lists users afresh for whoever signs in next', async ({ page, api, loginPage, dashboardPage, usersPage }) => {
+        await api.usersList();
+        await api.logout();
+        await api.signInSucceeds();
+
+        await dashboardPage.goto();
+        await page.getByRole('link', { name: 'Users' }).click();
+        await expect(usersPage.rows).toHaveCount(2);
+
+        await page.getByRole('link', { name: 'Dashboard' }).click();
+        await dashboardPage.signOut();
+        await loginPage.signIn(EMAIL, PASSWORD);
+        await page.getByRole('link', { name: 'Users' }).click();
+
+        await expect(usersPage.rows).toHaveCount(2);
+        expect(api.requestsTo('/users').map(request => request.authorization)).toEqual([
+            `Bearer ${SEEDED_SESSION.accessToken}`,
+            'Bearer e2e-access-token-1',
         ]);
     });
 

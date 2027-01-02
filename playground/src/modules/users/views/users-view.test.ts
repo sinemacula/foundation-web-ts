@@ -11,6 +11,7 @@ import { ObjectEnvironmentSource } from '@sinemacula/foundation/config/object-en
 import type { LocaleSwitcher } from '@sinemacula/foundation-web/i18n/application-i18n';
 import { MemoryStorage } from '@sinemacula/foundation/storage/memory-storage';
 import type { ColorSchemeService } from '@sinemacula/foundation/theme/color-scheme-service';
+import { onlineManager } from '@tanstack/vue-query';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { computed, createApp } from 'vue';
@@ -23,6 +24,7 @@ import { initialiseConfiguration, resetConfiguration } from '@/services/config';
 import { initialiseLocaleSwitcher, resetLocaleSwitcher } from '@/services/locale';
 import { FakeHttpClient } from '@/test-support/fake-http-client';
 import { installTestSession, resetSessionContext } from '@/test-support/install-test-session';
+import { installQueryClient } from '@/test-support/query-client';
 
 /** No-op locale switcher for DefaultLayout's locale switcher. */
 const stubLocaleSwitcher: LocaleSwitcher = {
@@ -133,6 +135,7 @@ function mountUsersView(): MountedUsersView {
 
     setActivePinia(pinia);
     app.use(pinia).use(i18n).use(router);
+    installQueryClient(app);
     app.mount(container);
 
     return {
@@ -161,6 +164,7 @@ describe('UsersView', () => {
     });
 
     afterEach(() => {
+        onlineManager.setOnline(true);
         resetApi();
         resetConfiguration();
         resetLocaleSwitcher();
@@ -226,6 +230,22 @@ describe('UsersView', () => {
 
         expect(stateText(container)).toBe('common.states.loading');
         expect(container.querySelector('table')).toBeNull();
+
+        unmount();
+    });
+
+    it('renders the loading state, without requesting, while offline', async () => {
+        const fake = new FakeHttpClient();
+
+        initialiseApi(fake);
+        onlineManager.setOnline(false);
+
+        const { container, unmount } = mountUsersView();
+
+        await flushAll();
+
+        expect(stateText(container)).toBe('common.states.loading');
+        expect(fake.calls).toHaveLength(0);
 
         unmount();
     });

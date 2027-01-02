@@ -6,11 +6,13 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { effectScope } from 'vue';
 
+import type { UsersList } from '@/modules/users/composables/use-users-list';
 import { useUsersList } from '@/modules/users/composables/use-users-list';
 import { initialiseApi, resetApi } from '@/services/api';
 import { FakeHttpClient } from '@/test-support/fake-http-client';
+import type { QueryScope } from '@/test-support/query-client';
+import { runInQueryScope } from '@/test-support/query-client';
 
 /**
  * Build a record from pairs so snake_case wire keys avoid object-literal keys.
@@ -51,13 +53,33 @@ async function flushAll(): Promise<void> {
 
 describe('useUsersList', () => {
     let fake: FakeHttpClient;
+    let scopes: Array<QueryScope<UsersList>>;
+
+    /** Start the users list in its own query scope, stopped after the test. */
+    function start(): QueryScope<UsersList> {
+        const scope = runInQueryScope(() => useUsersList());
+
+        scopes.push(scope);
+
+        return scope;
+    }
+
+    /** Start the users list and return its state. */
+    function startList(): UsersList {
+        return start().result;
+    }
 
     beforeEach(() => {
         fake = new FakeHttpClient();
+        scopes = [];
         initialiseApi(fake);
     });
 
     afterEach(() => {
+        for (const scope of scopes) {
+            scope.stop();
+        }
+
         resetApi();
     });
 
@@ -72,21 +94,22 @@ describe('useUsersList', () => {
                 ]),
             });
 
-            const usersList = useUsersList();
+            const usersList = startList();
 
-            expect(usersList.isLoading.value).toBe(true);
-            expect(usersList.hasLoaded.value).toBe(false);
+            expect(usersList.isPending.value).toBe(true);
+            expect(usersList.isFetching.value).toBe(true);
 
             await flushAll();
 
-            expect(usersList.hasLoaded.value).toBe(true);
+            expect(usersList.isPending.value).toBe(false);
+            expect(usersList.isFetching.value).toBe(false);
             expect(usersList.rows.value).toHaveLength(2);
             expect(usersList.rows.value[0]?.fullName).toBe('Alice Smith');
             expect(usersList.meta.value).toEqual({ mode: 'length-aware', total: 2, count: 2, hasMore: false });
         });
 
         it('starts with no rows, meta or last page', () => {
-            const usersList = useUsersList();
+            const usersList = startList();
 
             expect(usersList.rows.value).toEqual([]);
             expect(usersList.meta.value).toBeNull();
@@ -105,7 +128,7 @@ describe('useUsersList', () => {
                 ]),
             });
 
-            const usersList = useUsersList();
+            const usersList = startList();
 
             await flushAll();
 
@@ -122,7 +145,7 @@ describe('useUsersList', () => {
                 ]),
             });
 
-            const usersList = useUsersList();
+            const usersList = startList();
 
             await flushAll();
 
@@ -132,7 +155,7 @@ describe('useUsersList', () => {
         it('has no last page for a cursor-paginated response', async () => {
             fake.queueResponse({ data: [], meta: wire([['continue', true]]) });
 
-            const usersList = useUsersList();
+            const usersList = startList();
 
             await flushAll();
 
@@ -153,7 +176,7 @@ describe('useUsersList', () => {
             fake.queueResponse({ data: [] });
             fake.queueResponse({ data: [] });
 
-            const usersList = useUsersList();
+            const usersList = startList();
 
             await vi.advanceTimersByTimeAsync(0);
             expect(fake.calls).toHaveLength(1);
@@ -176,12 +199,8 @@ describe('useUsersList', () => {
         it('drops a pending search commit when the scope stops', async () => {
             fake.queueResponse({ data: [] });
 
-            const scope = effectScope();
-            const usersList = scope.run(() => useUsersList());
-
-            if (usersList === undefined) {
-                throw new Error('useUsersList did not initialise inside the effect scope');
-            }
+            const scope = start();
+            const usersList = scope.result;
 
             await vi.advanceTimersByTimeAsync(0);
 
@@ -201,7 +220,7 @@ describe('useUsersList', () => {
         it('commits a term immediately, bypassing the debounce', async () => {
             fake.queueResponse({ data: [] });
 
-            const usersList = useUsersList();
+            const usersList = startList();
 
             await flushAll();
 
@@ -215,7 +234,7 @@ describe('useUsersList', () => {
         it('updates the active sort and resets the page to 1', async () => {
             fake.queueResponse({ data: [] });
 
-            const usersList = useUsersList();
+            const usersList = startList();
 
             await flushAll();
 
@@ -233,7 +252,7 @@ describe('useUsersList', () => {
         it('does not advance before the first page settles', () => {
             fake.queueResponse(IN_FLIGHT);
 
-            const usersList = useUsersList();
+            const usersList = startList();
 
             usersList.next();
 
@@ -244,7 +263,7 @@ describe('useUsersList', () => {
         it('advances to the next page when meta reports more pages remain', async () => {
             fake.queueResponse(firstOfTwoPages());
 
-            const usersList = useUsersList();
+            const usersList = startList();
 
             await flushAll();
 
@@ -258,7 +277,7 @@ describe('useUsersList', () => {
         it('advances when the settled page reports no pagination meta', async () => {
             fake.queueResponse({ data: [] });
 
-            const usersList = useUsersList();
+            const usersList = startList();
 
             await flushAll();
 
@@ -277,7 +296,7 @@ describe('useUsersList', () => {
                 ]),
             });
 
-            const usersList = useUsersList();
+            const usersList = startList();
 
             await flushAll();
 
@@ -291,7 +310,7 @@ describe('useUsersList', () => {
             fake.queueResponse(firstOfTwoPages());
             fake.queueResponse(IN_FLIGHT);
 
-            const usersList = useUsersList();
+            const usersList = startList();
 
             await flushAll();
 
@@ -307,14 +326,14 @@ describe('useUsersList', () => {
             fake.queueResponse(firstOfTwoPages());
             fake.queueResponse(IN_FLIGHT);
 
-            const usersList = useUsersList();
+            const usersList = startList();
 
             await flushAll();
 
             usersList.next();
             await flushAll();
 
-            expect(usersList.isLoading.value).toBe(true);
+            expect(usersList.isFetching.value).toBe(true);
             expect(usersList.hasNextPage.value).toBe(false);
 
             usersList.next();
@@ -328,7 +347,7 @@ describe('useUsersList', () => {
             fake.queueResponse(firstOfTwoPages());
             fake.queueResponse(IN_FLIGHT);
 
-            const usersList = useUsersList();
+            const usersList = startList();
 
             await flushAll();
 
@@ -338,10 +357,50 @@ describe('useUsersList', () => {
             expect(usersList.page.value).toBe(1);
         });
 
+        it('keeps the previous page on screen while the next loads', async () => {
+            fake.queueResponse(firstOfTwoPages());
+            fake.queueResponse(IN_FLIGHT);
+
+            const usersList = startList();
+
+            await flushAll();
+
+            usersList.next();
+            await flushAll();
+
+            expect(usersList.page.value).toBe(2);
+            expect(usersList.isPending.value).toBe(false);
+            expect(usersList.rows.value.map(row => row.fullName)).toEqual(['Alice Smith']);
+        });
+
+        it('shows a page loaded earlier again without a request, ready to advance', async () => {
+            fake.queueResponse(firstOfTwoPages());
+            fake.queueResponse({
+                data: [userRow('u26', 'Zed Page Two')],
+                meta: wire([
+                    ['total', 27],
+                    ['count', 2],
+                    ['continue', false],
+                ]),
+            });
+
+            const usersList = startList();
+
+            await flushAll();
+            usersList.next();
+            await flushAll();
+            usersList.previous();
+            await flushAll();
+
+            expect(fake.calls).toHaveLength(2);
+            expect(usersList.rows.value.map(row => row.fullName)).toEqual(['Alice Smith']);
+            expect(usersList.hasNextPage.value).toBe(true);
+        });
+
         it('clamps previous at page 1', async () => {
             fake.queueResponse({ data: [] });
 
-            const usersList = useUsersList();
+            const usersList = startList();
 
             await flushAll();
 
@@ -362,7 +421,7 @@ describe('useUsersList', () => {
         it('requests the first page newest first', async () => {
             fake.queueResponse(firstOfTwoPages());
 
-            useUsersList();
+            startList();
             await flushAll();
 
             expect(fake.calls[0]?.path).toBe('users');
@@ -375,7 +434,7 @@ describe('useUsersList', () => {
             fake.queueResponse(firstOfTwoPages());
             fake.queueResponse(firstOfTwoPages());
 
-            const usersList = useUsersList();
+            const usersList = startList();
 
             await flushAll();
             usersList.sortBy('full_name');
@@ -396,7 +455,7 @@ describe('useUsersList', () => {
             fake.queueResponse(IN_FLIGHT);
             fake.queueResponse(IN_FLIGHT);
 
-            const usersList = useUsersList();
+            const usersList = startList();
 
             usersList.search('ali');
             await flushAll();
@@ -407,10 +466,7 @@ describe('useUsersList', () => {
         it('aborts the in-flight request when its scope stops', () => {
             fake.queueResponse(IN_FLIGHT);
 
-            const scope = effectScope();
-
-            scope.run(() => useUsersList());
-            scope.stop();
+            start().stop();
 
             expect(fake.calls[0]?.options?.signal?.aborted).toBe(true);
         });
@@ -420,7 +476,7 @@ describe('useUsersList', () => {
         it('surfaces a fetch failure as error and clears it on a successful refetch', async () => {
             fake.queueError(new Error('network down'));
 
-            const usersList = useUsersList();
+            const usersList = startList();
 
             await flushAll();
 
@@ -428,6 +484,21 @@ describe('useUsersList', () => {
             expect(usersList.rows.value).toEqual([]);
 
             fake.queueResponse({ data: [userRow('u1', 'Alice Smith')] });
+
+            await usersList.refetch();
+
+            expect(usersList.error.value).toBeNull();
+            expect(usersList.rows.value).toHaveLength(1);
+        });
+
+        it('keeps the page on screen when refetching it fails', async () => {
+            fake.queueResponse({ data: [userRow('u1', 'Alice Smith')] });
+
+            const usersList = startList();
+
+            await flushAll();
+
+            fake.queueError(new Error('network down'));
 
             await usersList.refetch();
 

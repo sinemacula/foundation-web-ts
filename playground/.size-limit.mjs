@@ -36,7 +36,7 @@ export default [
         name: 'first-paint js (gzip)',
         path: referencedAssets(html, /<(?:script[^>]*\ssrc|link[^>]*rel="modulepreload"[^>]*\shref)="\/([^"]+\.js)"/g),
         gzip: true,
-        limit: '95 KB',
+        limit: '100 KB',
     },
     {
         name: 'first-paint css (gzip)',
@@ -54,7 +54,7 @@ export default [
         name: 'application js (gzip)',
         path: 'dist/assets/*.js',
         gzip: true,
-        limit: '140 KB',
+        limit: '150 KB',
     },
     {
         name: 'application css (gzip)',

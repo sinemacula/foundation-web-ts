@@ -88,13 +88,13 @@
             "types": "./dist/notifications/toast-service.d.ts",
             "import": "./dist/notifications/toast-service.js"
         },
+        "./query/query-client": {
+            "types": "./dist/query/query-client.d.ts",
+            "import": "./dist/query/query-client.js"
+        },
         "./query/use-list-query": {
             "types": "./dist/query/use-list-query.d.ts",
             "import": "./dist/query/use-list-query.js"
-        },
-        "./query/use-resource": {
-            "types": "./dist/query/use-resource.d.ts",
-            "import": "./dist/query/use-resource.js"
         },
         "./reporting/error-reference": {
             "types": "./dist/reporting/error-reference.d.ts",
@@ -201,6 +201,7 @@
         "prepare": "node scripts/build.mjs"
     },
     "peerDependencies": {
+        "@tanstack/vue-query": "^5.109.0",
         "@typescript-eslint/utils": "^8",
         "eslint": ">=9",
         "pinia": ">=3",

@@ -14,6 +14,7 @@ import { ConfigRepository } from '@sinemacula/foundation/config/config-repositor
 import { Environment } from '@sinemacula/foundation/config/environment';
 import type { HttpClient } from '@sinemacula/foundation/http/http-client';
 import { createApplicationI18n } from '../i18n/application-i18n';
+import { createQueryClient } from '../query/query-client';
 import { createApplicationRouter } from '../router/router-factory';
 import { MemoryStorage } from '@sinemacula/foundation/storage/memory-storage';
 import type {
@@ -95,6 +96,8 @@ function createBootContext(): ModuleBootContext {
         config: new ConfigRepository({}),
         platform: createPlatform(),
         realtime: null,
+        queryClient: createQueryClient(),
+        resetServerState: () => undefined,
     };
 }
 

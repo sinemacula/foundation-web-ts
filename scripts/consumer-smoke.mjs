@@ -115,7 +115,7 @@ function writeManifest(tarball) {
                 type: 'module',
                 dependencies: {
                     '@sinemacula/foundation-web': `file:${tarball}`,
-                    ...pin(['pinia', 'vue', 'vue-i18n', 'vue-router']),
+                    ...pin(['@tanstack/vue-query', 'pinia', 'vue', 'vue-i18n', 'vue-router']),
                 },
                 devDependencies: pin([
                     '@typescript-eslint/utils',
