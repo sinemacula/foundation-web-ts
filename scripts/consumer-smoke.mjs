@@ -15,8 +15,11 @@ import { join, resolve } from 'node:path';
 import { chromium } from '@playwright/test';
 
 const ROOT = resolve(import.meta.dirname, '..');
+// An address rather than `localhost`, which can resolve to IPv6 for the server
+// and IPv4 for the client.
+const HOST = '127.0.0.1';
 const PORT = 4174;
-const CONSUMER_URL = `http://localhost:${PORT}/`;
+const CONSUMER_URL = `http://${HOST}:${PORT}/`;
 
 /**
  * A step of the consumer smoke test that failed.
@@ -262,7 +265,7 @@ async function waitForServer(url, timeoutMs = 30_000) {
 async function boot() {
     const server = spawn(
         join(consumer, 'node_modules/.bin/vite'),
-        ['preview', '--port', String(PORT), '--strictPort'],
+        ['preview', '--host', HOST, '--port', String(PORT), '--strictPort'],
         {
             cwd: consumer,
             stdio: 'inherit',
